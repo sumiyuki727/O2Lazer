@@ -27,9 +27,15 @@ public sealed class O2JamImportPlanner
     }
 
     public O2JamImportPlan Create(string sourcePath, O2JamImportedSource? importedSource = null)
+        => create(sourcePath, importedSource, null);
+
+    internal O2JamImportPlan Create(string sourcePath, O2JamImportedSource? importedSource, long expectedLength)
+        => create(sourcePath, importedSource, expectedLength);
+
+    private O2JamImportPlan create(string sourcePath, O2JamImportedSource? importedSource, long? expectedLength)
     {
         var fullPath = Path.GetFullPath(sourcePath);
-        var snapshot = O2JamSourceSnapshot.Read(fullPath, limits);
+        var snapshot = O2JamSourceSnapshot.Read(fullPath, limits, expectedLength);
         var sourceData = snapshot.Data;
         var sourceHash = snapshot.Hash;
         OjnMetadataEncoding? encodingFallback = null;

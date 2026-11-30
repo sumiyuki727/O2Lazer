@@ -328,10 +328,10 @@ public partial class O2JamLegacyLibraryMigrationTest
         }
     });
 
-    private static SavedRecoveryLibrary seedRecoveryLibrary(RealmAccess realm, Storage storage)
+    private static SavedRecoveryLibrary seedRecoveryLibrary(RealmAccess realm, Storage storage, byte[]? sourceData = null)
     {
         var path = storage.GetFullPath("original.ojn");
-        File.WriteAllBytes(path, recoverySource(100));
+        File.WriteAllBytes(path, sourceData ?? recoverySource(100));
         var plan = new O2JamImportPlanner().Create(path);
         new O2JamLibraryWriter(realm, storage).Write(plan);
         var files = new RealmFileStore(realm, storage);

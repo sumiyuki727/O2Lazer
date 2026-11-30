@@ -9,24 +9,34 @@ internal sealed record O2JamSourceSnapshot(byte[] Data, string Hash, DateTimeOff
 {
     public static string ReadHash(string path) => ReadHash(path, OjnReadLimits.Default);
 
-    internal static string ReadHash(string path, OjnReadLimits limits)
+    internal static string ReadHash(string path, OjnReadLimits limits) => ReadFingerprint(path, limits).Hash;
+
+    internal static (string Hash, long Length) ReadFingerprint(string path, OjnReadLimits? limits = null)
     {
         var timestamp = O2JamSourceTimestamp.Read(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        limits.CheckSourceLength(stream.Length);
+        (limits ?? OjnReadLimits.Default).CheckSourceLength(stream.Length);
+        var length = stream.Length;
         var hash = Convert.ToHexString(SHA256.HashData(stream)).ToLowerInvariant();
         if (O2JamSourceTimestamp.Read(path) != timestamp)
             throw new IOException("The OJN changed while scanning its content.");
-        return hash;
+        return (hash, length);
     }
 
     public static O2JamSourceSnapshot Read(string path) => Read(path, OjnReadLimits.Default);
 
-    internal static O2JamSourceSnapshot Read(string path, OjnReadLimits limits)
+    internal static O2JamSourceSnapshot Read(string path, OjnReadLimits limits, long? expectedLength = null)
     {
         var timestamp = O2JamSourceTimestamp.Read(path);
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var data = limits.ReadSource(stream);
+        // Admission uses the fingerprint's size. Detect growth before allocating rather than
+        // letting an edited file consume another batch's reserved space.
+        if (expectedLength != null && stream.Length != expectedLength)
+            throw new IOException("The OJN changed after its content scan.");
+        var readLimits = expectedLength is { } length && length < limits.SourceBytes
+            ? limits with { SourceBytes = (int)length }
+            : limits;
+        var data = readLimits.ReadSource(stream);
         if (O2JamSourceTimestamp.Read(path) != timestamp)
             throw new IOException("The OJN changed while preparing its import snapshot.");
         return new O2JamSourceSnapshot(data, Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant(), timestamp);

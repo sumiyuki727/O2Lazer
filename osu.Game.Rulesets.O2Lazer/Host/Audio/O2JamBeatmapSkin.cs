@@ -61,6 +61,7 @@ public sealed class O2JamBeatmapSkin : ISkin, IO2JamPlaybackResource, IO2JamPlay
 
     private readonly AudioManager audioManager;
     private readonly Task<OjmArchive> archiveTask;
+    private readonly IDisposable? archiveOwner;
     private readonly object leaseLock = new();
     private readonly object resourceLock = new();
     private readonly CancellationTokenSource preloadCancellation = new();
@@ -96,10 +97,11 @@ public sealed class O2JamBeatmapSkin : ISkin, IO2JamPlaybackResource, IO2JamPlay
     {
     }
 
-    internal O2JamBeatmapSkin(Task<OjmArchive> archiveTask, AudioManager audioManager)
+    internal O2JamBeatmapSkin(Task<OjmArchive> archiveTask, AudioManager audioManager, IDisposable? archiveOwner = null)
     {
         this.audioManager = audioManager;
         this.archiveTask = archiveTask;
+        this.archiveOwner = archiveOwner;
     }
 
     public Drawable? GetDrawableComponent(ISkinComponentLookup lookup) => null;
@@ -368,6 +370,9 @@ public sealed class O2JamBeatmapSkin : ISkin, IO2JamPlaybackResource, IO2JamPlay
             preloadCancellation.Cancel();
             audioHost?.Close();
             preloadCancellation.Dispose();
+            // A cache eviction cannot cancel an index still needed by a live preview or
+            // gameplay lease. Release that ownership only with the actual skin resources.
+            archiveOwner?.Dispose();
         }
 
         GC.KeepAlive(audioManager);

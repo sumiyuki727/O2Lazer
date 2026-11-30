@@ -53,7 +53,6 @@ public class O2JamImportMetadataTest
         Assert.Multiple(() =>
         {
             Assert.That(O2JamStarRatingMetadata.ResolveLevel(beatmap), Is.EqualTo(119));
-            Assert.That(O2JamStarRatingMetadata.GetO2JamStars(beatmap), Is.EqualTo(11.9).Within(0.00001));
             Assert.That(O2JamStarRatingMetadata.ResolveChartOrder(beatmap), Is.EqualTo(2));
         });
     }

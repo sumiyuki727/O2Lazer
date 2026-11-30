@@ -13,6 +13,27 @@ namespace osu.Game.Rulesets.O2Lazer.Tests.Normal.Clean;
 public partial class O2JamLegacyLibraryMigrationTest
 {
     [Test]
+    public void MetadataBacklinksExcludeForeignOrphanAndDeletedOwners() => runProjectionTest((realm, storage) =>
+    {
+        var saved = seedRecoveryLibrary(realm, storage);
+        realm.Write(database =>
+        {
+            var original = database.Find<BeatmapInfo>(saved.BeatmapId)!;
+            var foreign = database.Add(new Rulesets.RulesetInfo("foreign-link", "Foreign", "foreign", -1));
+            var foreignSet = new BeatmapSetInfo { Hash = "foreign-metadata" };
+            foreignSet.Beatmaps.Add(new BeatmapInfo(foreign) { Metadata = original.Metadata, BeatmapSet = foreignSet });
+            database.Add(foreignSet);
+            database.Add(new BeatmapInfo(original.Ruleset) { Metadata = original.Metadata });
+            var deleted = new BeatmapSetInfo { Hash = "deleted-metadata", DeletePending = true };
+            deleted.Beatmaps.Add(new BeatmapInfo(original.Ruleset) { Metadata = original.Metadata, BeatmapSet = deleted });
+            database.Add(deleted);
+            var lookup = new O2JamLibraryLookup(database, [new O2JamLibraryWriteRequest(saved.Plan)]);
+            Assert.That(lookup.FindPath(saved.Plan.SourcePath)?.ID, Is.EqualTo(saved.SetId));
+            Assert.That(lookup.FindContent(saved.Plan.SourceHash)?.ID, Is.EqualTo(saved.SetId));
+        });
+    });
+
+    [Test]
     public void KnownSourceHintCannotHideAPathConflictAddedAfterTheSnapshot() => runProjectionTest((realm, storage) =>
     {
         var path = storage.GetFullPath("first.ojn");

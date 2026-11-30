@@ -13,6 +13,7 @@ namespace osu.Game.Rulesets.O2Lazer.Import;
 
 internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamConcurrentDifficultyBackend
 {
+    private readonly RealmAccess realm;
     private readonly O2JamLibraryWriter writer;
     private readonly O2JamLibraryWriter difficultyWriter;
     private O2JamLibraryDifficultyPipeline? difficultyWork;
@@ -20,12 +21,16 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
     private readonly O2JamSourceFolderCollectionService collections;
     private readonly IWorkingBeatmapCache? workingBeatmaps;
     private readonly BeatmapDifficultyCache? difficultyCache;
+    private readonly O2JamLibraryWorkGate work;
 
     public O2JamRealmLibraryBackend(RealmAccess realm, Storage storage,
-                                   IWorkingBeatmapCache? workingBeatmaps, BeatmapDifficultyCache? difficultyCache)
+                                   IWorkingBeatmapCache? workingBeatmaps, BeatmapDifficultyCache? difficultyCache,
+                                   O2JamLibraryWorkGate? work = null)
     {
+        this.realm = realm;
         this.workingBeatmaps = workingBeatmaps;
         this.difficultyCache = difficultyCache;
+        this.work = work ?? new O2JamLibraryWorkGate();
         writer = new O2JamLibraryWriter(realm, storage);
         writer.BeatmapUpdated += invalidateWorkingBeatmap;
         writer.BeatmapUpdated += invalidateDifficulty;
@@ -34,7 +39,7 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
         difficultyWriter = new O2JamLibraryWriter(realm, storage);
         difficultyWriter.BeatmapUpdated += invalidateWorkingBeatmap;
         difficultyWriter.BeatmapUpdated += invalidateDifficulty;
-        importer = new O2JamImportService(new O2JamImportPlanner(), writer);
+        importer = new O2JamImportService(new O2JamImportPlanner(), writer, this.work);
         collections = new O2JamSourceFolderCollectionService(realm);
     }
 
@@ -43,6 +48,7 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
     public O2JamImportSummary Refresh(string path, Action<O2JamLibraryProgress>? progress, CancellationToken cancellationToken,
                                      O2JamLibraryRefreshMode mode = O2JamLibraryRefreshMode.Update)
     {
+        work.Wait(cancellationToken);
         new O2JamLibraryProgress(0, 0, O2JamLibraryStage.ScanningSources).Publish(progress);
         Logger.Log("O2Jam refresh: scanning source directory.");
         var paths = O2JamChartSourceScanner.Enumerate(path, cancellationToken,
@@ -51,7 +57,7 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
         new O2JamLibraryProgress(0, 0, O2JamLibraryStage.ReadingImportedMetadata).Publish(progress);
         var importedSources = writer.GetImportedSources(cancellationToken, progress, mode);
         Logger.Log($"O2Jam refresh: indexed {importedSources.Count} imported sources; starting import.");
-        return importer.Refresh(paths, importedSources,
+        var summary = importer.Refresh(paths, importedSources,
             (processed, total) => progress?.Invoke(new O2JamLibraryProgress(processed, total)),
             (exception, sourcePath) => Logger.Error(exception, $"O2Jam refresh failed for '{sourcePath}'."),
             cancellationToken, progress, mode, requests =>
@@ -61,6 +67,27 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
                 foreach (var source in writer.GetCommittedDifficultySources(requests))
                     difficultyWork.Offer(source);
             });
+        try
+        {
+            // Unchanged sources skip Writer, so repair earlier missed associations separately.
+            // A failed refresh has not verified every source and must not repair from that snapshot.
+            if (summary.Failed == 0 && !summary.RulesetUnavailable)
+            {
+                work.Wait(cancellationToken);
+                O2JamLocalScoreLinks.Restore(realm, path, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException) when (summary.Imported + summary.Updated > 0)
+        {
+            throw new O2JamImportCancelledException(summary, cancellationToken);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception exception)
+        {
+            Logger.Error(exception, "O2Jam local score reassociation failed after refreshing the library; retry on the next refresh.");
+            summary = summary with { PendingNotifications = summary.PendingNotifications + 1 };
+        }
+        return summary;
     }
 
     public void DeleteAll(Action<O2JamLibraryProgress>? progress = null, CancellationToken cancellationToken = default) => writer.DeleteAll(progress, cancellationToken);
@@ -69,7 +96,7 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
     {
         if (difficultyWork != null)
             throw new InvalidOperationException("A difficulty worker is already active.");
-        difficultyWork = new O2JamLibraryDifficultyPipeline(difficultyWriter, progress, cancellationToken);
+        difficultyWork = new O2JamLibraryDifficultyPipeline(difficultyWriter, progress, cancellationToken, work);
         return new DifficultySession(this, difficultyWork);
     }
 
@@ -86,13 +113,17 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
         difficultyWork?.Complete();
         difficultyWriter.RetryNotifications();
         var pending = writer.PendingNotifications;
-        var failed = new O2JamLibraryDifficultyProcessor(difficultyWriter).Process(path, progress, cancellationToken,
+        var failed = new O2JamLibraryDifficultyProcessor(difficultyWriter, readAhead: true, work: work).Process(path, progress, cancellationToken,
             difficultyWork?.Completed ?? 0, difficultyWork?.FailedSources);
         return (failed, Math.Max(0, writer.PendingNotifications - pending) + difficultyWriter.PendingNotifications);
     }
 
     private void invalidateWorkingBeatmap(BeatmapInfo beatmap) => workingBeatmaps?.Invalidate(beatmap);
-    private void invalidateDifficulty(BeatmapInfo beatmap) => difficultyCache?.Invalidate(beatmap, beatmap);
+    private void invalidateDifficulty(BeatmapInfo beatmap)
+    {
+        difficultyCache?.Invalidate(beatmap, beatmap);
+        work.ProbeUi();
+    }
 
     public void Dispose()
     {
@@ -102,6 +133,7 @@ internal sealed class O2JamRealmLibraryBackend : IO2JamLibraryBackend, IO2JamCon
         writer.BeatmapUpdated -= invalidateDifficulty;
         difficultyWriter.BeatmapUpdated -= invalidateWorkingBeatmap;
         difficultyWriter.BeatmapUpdated -= invalidateDifficulty;
+        work.Dispose();
     }
 
     private sealed class DifficultySession(O2JamRealmLibraryBackend owner, O2JamLibraryDifficultyPipeline work) : IDisposable

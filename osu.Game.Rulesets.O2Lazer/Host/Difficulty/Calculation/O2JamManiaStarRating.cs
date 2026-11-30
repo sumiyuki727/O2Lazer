@@ -26,9 +26,6 @@ internal static class O2JamManiaStarRating
     public static double Calculate(O2JamBeatmap beatmap, CancellationToken cancellationToken = default) =>
         CalculateAttributes(beatmap, [], false, cancellationToken).StarRating;
 
-    public static double CalculatePreprocessed(O2JamBeatmap beatmap, IReadOnlyList<Mod> mods, CancellationToken cancellationToken = default) =>
-        CalculateAttributes(beatmap, mods, true, cancellationToken).StarRating;
-
     public static ManiaDifficultyAttributes CalculateAttributes(IBeatmap beatmap, IReadOnlyList<Mod> mods, bool isPreprocessed,
                                                                 CancellationToken cancellationToken = default)
     {

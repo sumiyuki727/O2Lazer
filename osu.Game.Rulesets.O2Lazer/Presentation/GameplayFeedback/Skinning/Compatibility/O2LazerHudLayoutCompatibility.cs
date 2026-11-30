@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using osu.Framework.Graphics;
 using osu.Framework.Graphics.Containers;
 using osu.Game.Rulesets.O2Lazer.Skinning.Components;
@@ -10,7 +11,9 @@ namespace osu.Game.Rulesets.O2Lazer.UI.HudComponents;
 /// </summary>
 public partial class O2LazerComboCounter : O2JamComboCounter, ISerialisableDrawable
 {
-    public bool IsEditable => false;
+    public bool CanBePlaced(IEnumerable<ISerialisableDrawable> otherComponents) => false;
+
+    public bool CanBeSelected => false;
 }
 
 /// <summary>
@@ -19,7 +22,9 @@ public partial class O2LazerComboCounter : O2JamComboCounter, ISerialisableDrawa
 /// </summary>
 public sealed partial class O2LazerJudgementDisplay : CompositeDrawable, ISerialisableDrawable
 {
-    public bool IsEditable => false;
+    public bool CanBePlaced(IEnumerable<ISerialisableDrawable> otherComponents) => false;
+
+    public bool CanBeSelected => false;
 
     public bool UsesFixedAnchor { get; set; }
 

@@ -26,7 +26,7 @@ public partial class O2JamLegacyLibraryMigrationTest
         writer.BeatmapUpdated += _ => notices++;
         Assert.That(writer.Write(saved.Plan), Is.EqualTo(O2JamLibraryWriteResult.AlreadyPresent));
         foreach (var hash in saved.FileHashes)
-            Assert.That(reads.Count(path => path == new RealmFile { Hash = hash }.GetStoragePath()), Is.EqualTo(observe ? 1 : 2));
+            Assert.That(reads.Count(path => path == new RealmFile { Hash = hash }.GetStoragePath()), Is.EqualTo(OperatingSystem.IsWindows() || observe ? 1 : 2));
         Assert.That(notices, Is.Zero);
         assertSavedLibrary(realm, storage, saved);
     });
@@ -49,7 +49,7 @@ public partial class O2JamLegacyLibraryMigrationTest
         var notices = 0;
         writer.BeatmapUpdated += _ => notices++;
         Assert.That(writer.Write(saved.Plan), Is.EqualTo(O2JamLibraryWriteResult.Updated));
-        Assert.That(reads.Count(candidate => candidate == path), Is.EqualTo(observe ? 1 : 2));
+        Assert.That(reads.Count(candidate => candidate == path), Is.EqualTo((OperatingSystem.IsWindows() ? 1 : 0) + (observe ? 1 : 2)));
         Assert.That(notices, Is.EqualTo(1));
         Assert.That(File.ReadAllBytes(filePath), Is.EqualTo(background ? saved.Plan.Background : saved.Plan.SourceData));
         assertSavedLibrary(realm, storage, saved);

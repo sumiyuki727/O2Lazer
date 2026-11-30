@@ -35,7 +35,7 @@ public class O2JamBeatmapAttributesTest
     {
         var beatmap = createBeatmap();
         beatmap.StarRating = stars;
-        beatmap.Metadata.Tags += $" {O2JamStarRatingMetadata.CreateO2JamTag(75)}";
+        beatmap.Metadata.Tags += $" {LegacyStarRatingTestData.TagFromLevel(75)}";
         var ruleset = new O2LazerRuleset();
         var mania = ruleset.GetBeatmapAttributesForDisplay(beatmap, [new O2JamModManiaScore()]).ToArray();
         var normal = ruleset.GetBeatmapAttributesForDisplay(beatmap, []).ToArray();
@@ -59,7 +59,7 @@ public class O2JamBeatmapAttributesTest
     public void MissingManiaRatingExplainsHowToRefreshWithoutUsingO2JamStars(bool maniaMode)
     {
         var beatmap = createBeatmap();
-        beatmap.Metadata.Tags = $"o2jam o2ma100 {O2JamStarRatingMetadata.CreateO2JamTag(75)}";
+        beatmap.Metadata.Tags = $"o2jam o2ma100 {LegacyStarRatingTestData.TagFromLevel(75)}";
         var attribute = new O2LazerRuleset().GetBeatmapAttributesForDisplay(beatmap, maniaMode ? [new O2JamModManiaScore()] : []).ElementAt(1);
         Assert.Multiple(() =>
         {
@@ -127,7 +127,7 @@ public class O2JamBeatmapAttributesTest
         var beatmap = createBeatmap();
         beatmap.DifficultyName = "HX";
         beatmap.StarRating = 3.25;
-        beatmap.Metadata.Tags += $" {O2JamStarRatingMetadata.CreateO2JamTag(119)}";
+        beatmap.Metadata.Tags += $" {LegacyStarRatingTestData.TagFromLevel(119)}";
         var attributes = new O2LazerRuleset().GetBeatmapAttributesForDisplay(beatmap, []).ToArray();
         Assert.Multiple(() =>
         {

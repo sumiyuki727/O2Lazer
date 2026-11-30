@@ -26,7 +26,7 @@ public class O2JamFilterCriteriaTest
         var beatmap = createBeatmap();
         beatmap.StarRating = 3.25;
         beatmap.DifficultyName = "HX";
-        beatmap.Metadata.Tags += $" {O2JamStarRatingMetadata.CreateO2JamTag(119)} {O2JamStarRatingMetadata.ManiaVersionTag}";
+        beatmap.Metadata.Tags += $" {LegacyStarRatingTestData.TagFromLevel(119)} {O2JamStarRatingMetadata.ManiaVersionTag}";
         foreach (var mania in new[] { false, true })
         {
             var criteria = parse(query);

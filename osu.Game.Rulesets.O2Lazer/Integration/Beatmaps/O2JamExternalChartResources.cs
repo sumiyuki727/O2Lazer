@@ -16,31 +16,46 @@ namespace osu.Game.Rulesets.O2Lazer.Beatmaps;
 /// <summary>
 /// Owns the source snapshot behind one external working beatmap, independently of native audio objects.
 /// </summary>
-internal sealed class O2JamExternalChartResources
+internal sealed class O2JamExternalChartResources : IDisposable
 {
     private readonly string chartPath;
     private readonly O2JamDifficulty difficulty;
     private readonly Lazy<OjnDocument> document;
     private readonly Lazy<Task<OjmArchive>> archive;
+    private readonly OjmArchiveCache archiveCache;
+    private readonly CancellationTokenSource archiveCancellation = new();
+    private int disposed;
     private ArchiveSourceStamp? loadedArchiveStamp;
 
     internal OjnDocument Document => document.Value;
     internal Task<OjmArchive> Archive => archive.Value;
 
-    internal O2JamExternalChartResources(string chartPath, O2JamDifficulty difficulty)
+    internal O2JamExternalChartResources(string chartPath, O2JamDifficulty difficulty, OjmArchiveCache? archiveCache = null)
     {
         this.chartPath = chartPath;
         this.difficulty = difficulty;
+        this.archiveCache = archiveCache ?? OjmArchiveCache.Shared;
         document = new Lazy<OjnDocument>(readDocument, true);
         // Switching rulesets creates many carousel wrappers; only the selected chart should
         // start indexing OJM so speculative panels cannot stall its UI transition.
-        archive = new Lazy<Task<OjmArchive>>(() => Task.Run(readArchive), true);
+        var token = archiveCancellation.Token;
+        archive = new Lazy<Task<OjmArchive>>(() =>
+        {
+            var task = Task.Run(() => readArchive(token), token);
+            // A wrapper can be evicted before it ever creates a skin to observe errors.
+            // Observing an abandoned fault does not change what active consumers await.
+            _ = task.ContinueWith(failed => { _ = failed.Exception; }, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            return task;
+        }, true);
     }
 
     internal bool CanReuse
     {
         get
         {
+            if (Volatile.Read(ref disposed) != 0)
+                return false;
             // A loaded Lazy document survives independently of the shared cache. Do not
             // reuse its decoded OJM path after the source or used directory context changes.
             if (document.IsValueCreated && !OjnDocumentCache.Shared.IsCurrent(chartPath, difficulty, document.Value))
@@ -66,7 +81,7 @@ internal sealed class O2JamExternalChartResources
 
                 // Manual refresh can invalidate an archive whose bytes changed without changing
                 // its file stamp. The old working beatmap must not retain its sample skin then.
-                return loaded.Path == null || OjmArchiveCache.Shared.IsCurrentArchive(chartPath, task.Result);
+                return loaded.Path == null || archiveCache.IsCurrentArchive(chartPath, task.Result);
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
@@ -77,8 +92,9 @@ internal sealed class O2JamExternalChartResources
 
     private OjnDocument readDocument() => OjnDocumentCache.Shared.Get(chartPath, difficulty);
 
-    private OjmArchive readArchive()
+    private async Task<OjmArchive> readArchive(CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var started = Stopwatch.GetTimestamp();
         var stamp = captureArchiveStamp();
         Volatile.Write(ref loadedArchiveStamp, stamp);
@@ -88,9 +104,10 @@ internal sealed class O2JamExternalChartResources
             return new OjmArchive(new Dictionary<int, OjmSample>());
         }
 
-        // Indexing the full archive is cheap because payloads remain lazy. Keeping every sample
-        // available lets matching BGM schedules transfer the live track between difficulties.
-        var result = OjmArchiveCache.Shared.GetAll(chartPath, stamp.Path);
+        // Keeping the full lazy index permits BGM transfer between difficulties. Its I/O
+        // still needs a shared work bound independently of later native sample preparation.
+        var result = await archiveCache.GetAllAsync(chartPath, stamp.Path, token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         Logger.Log(
             $"O2Lazer indexed OJM {Path.GetFileName(stamp.Path)} for {Path.GetFileName(chartPath)} in {Stopwatch.GetElapsedTime(started).TotalMilliseconds:N1} ms ({result.Samples.Count} samples).",
             level: LogLevel.Verbose);
@@ -115,4 +132,12 @@ internal sealed class O2JamExternalChartResources
     }
 
     private sealed record ArchiveSourceStamp(string? Path, long Length, long LastWriteTicks);
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
+            return;
+        archiveCancellation.Cancel();
+        archiveCancellation.Dispose();
+    }
 }

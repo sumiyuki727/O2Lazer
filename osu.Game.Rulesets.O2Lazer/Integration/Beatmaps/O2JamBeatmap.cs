@@ -22,12 +22,12 @@ public sealed class O2JamBeatmap : ManiaBeatmap
     /// <summary>
     /// OJN measure boundaries retained independently from BPM timing points.
     /// </summary>
-    public List<double> MeasureLineTimes { get; } = [];
+    public IReadOnlyList<double> MeasureLineTimes { get; internal set; } = [];
 
     // Layout transforms need authored package positions even after MS replaces the object types.
     public Dictionary<ManiaHitObject, O2JamObjectSourcePosition> SourcePositions { get; } = [];
 
-    public List<int> SourceMeasureTickLengths { get; } = [];
+    public IReadOnlyList<int> SourceMeasureTickLengths { get; internal set; } = [];
 
     public O2JamBeatmap(O2JamDifficulty difficulty, O2JamTimingMap timingMap)
         : base(new StageDefinition(ColumnCount))

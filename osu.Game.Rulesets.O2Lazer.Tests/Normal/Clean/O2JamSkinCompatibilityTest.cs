@@ -84,8 +84,10 @@ public class O2JamSkinCompatibilityTest
             Assert.That(oldJudgement, Is.Not.Null);
             Assert.That(typeof(ISerialisableDrawable).IsAssignableFrom(oldCombo!), Is.True);
             Assert.That(typeof(ISerialisableDrawable).IsAssignableFrom(oldJudgement!), Is.True);
-            Assert.That(oldComboInstance.IsEditable, Is.False);
-            Assert.That(oldJudgementInstance.IsEditable, Is.False);
+            Assert.That(oldComboInstance.CanBeSelected, Is.False);
+            Assert.That(oldJudgementInstance.CanBeSelected, Is.False);
+            Assert.That(oldComboInstance.CanBePlaced([]), Is.False);
+            Assert.That(oldJudgementInstance.CanBePlaced([]), Is.False);
         });
     }
 

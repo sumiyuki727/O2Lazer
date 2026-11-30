@@ -45,7 +45,10 @@ public partial class O2JamDrawableRuleset : DrawableScrollingRuleset<ManiaHitObj
 
     protected new O2JamRulesetConfigManager Config => (O2JamRulesetConfigManager)base.Config;
 
-    public IEnumerable<BarLine> BarLines { get; }
+    public IEnumerable<BarLine> BarLines => barLineWindow?.Lines ?? fallbackBarLines;
+
+    private readonly O2JamBarLineWindow? barLineWindow;
+    private readonly IEnumerable<BarLine> fallbackBarLines = [];
 
     protected override bool RelativeScaleBeatLengths => true;
 
@@ -65,22 +68,16 @@ public partial class O2JamDrawableRuleset : DrawableScrollingRuleset<ManiaHitObj
     private ScheduledDelegate? pendingSkinChange;
     private float hitPosition;
 
-    // A future Mod can select chart-timed playable keysounds before this drawable is loaded.
-    // No user-facing Mod is registered until its scoring policy is specified.
-    internal bool AutomaticallyPlayKeySounds { get; set; }
-
     public double TargetTimeRange { get; private set; }
 
     public O2JamDrawableRuleset(Ruleset ruleset, IBeatmap beatmap, IReadOnlyList<Mod>? mods = null)
         : base(ruleset, beatmap, mods)
     {
-        BarLines = Beatmap.MeasureLineTimes.Count > 0
-            ? Beatmap.MeasureLineTimes.Select((time, index) => new BarLine
-            {
-                StartTime = time,
-                Major = index % 4 == 0,
-            }).ToArray()
-            : new BarLineGenerator<BarLine>(Beatmap).BarLines;
+        if (Beatmap.MeasureLineTimes.Count > 0)
+            barLineWindow = new O2JamBarLineWindow(Beatmap.MeasureLineTimes, line => Playfield.Add(line),
+                line => ((O2JamManiaPlayfield)Playfield).RemoveBarLine(line));
+        else
+            fallbackBarLines = new BarLineGenerator<BarLine>(Beatmap).BarLines;
         TimeRange.MinValue = 1;
         TimeRange.MaxValue = MaximumTimeRange;
 
@@ -114,12 +111,12 @@ public partial class O2JamDrawableRuleset : DrawableScrollingRuleset<ManiaHitObj
     {
         currentSkin = source;
         gameplaySampleSkin = source.AllSources.OfType<O2JamBeatmapSkin>().FirstOrDefault();
-        gameplayTrack = O2JamPreviewCoordinator.EnterGameplay(AutomaticallyPlayKeySounds && gameplaySampleSkin != null);
+        gameplayTrack = O2JamPreviewCoordinator.EnterGameplay();
         if (gameplaySampleSkin != null)
         {
             // Track transfer can retain a previous difficulty's skin. Native judgement lookup
             // must instead be gated on the skin used by this gameplay's ruleset provider.
-            gameplaySampleSkin.AllowJudgementKeySounds = gameplayTrack == null || !AutomaticallyPlayKeySounds;
+            gameplaySampleSkin.AllowJudgementKeySounds = true;
         }
         hitSoundRateAdjustments.BindSeek(gameplayClock);
         bindReplayAudio();
@@ -134,7 +131,7 @@ public partial class O2JamDrawableRuleset : DrawableScrollingRuleset<ManiaHitObj
             point.EffectPoint = new EffectControlPoint();
         }
 
-        BarLines.ForEach(Playfield.Add);
+        fallbackBarLines.ForEach(Playfield.Add);
 
         Config.BindWith(O2JamRulesetSetting.ScrollDirection, configDirection);
         configDirection.BindValueChanged(direction => Direction.Value = (ScrollingDirection)direction.NewValue, true);
@@ -168,6 +165,12 @@ public partial class O2JamDrawableRuleset : DrawableScrollingRuleset<ManiaHitObj
         TimeRange.Value = TargetTimeRange
                           * speedAdjustment.Value
                           * scale;
+
+        if (barLineWindow != null && IsLoaded)
+        {
+            var height = Playfield.Stages.Count > 0 ? Playfield.Stages[0].HitObjectContainer.DrawHeight : 0;
+            barLineWindow.Update(Time.Current, TimeRange.Value, height, ScrollingInfo.Algorithm.Value);
+        }
     }
 
     public override PlayfieldAdjustmentContainer CreatePlayfieldAdjustmentContainer() => new O2JamPlayfieldAdjustmentContainer(this);
@@ -202,6 +205,9 @@ public partial class O2JamDrawableRuleset : DrawableScrollingRuleset<ManiaHitObj
 
     protected override void Dispose(bool isDisposing)
     {
+        // Framework subtree disposal may run off the update thread. Native containers own
+        // shutdown there; only release our references instead of mutating their children.
+        barLineWindow?.Clear(detach: false);
         disposeSyncDiagnostics();
         unbindReplayAudio();
         if (gameplaySampleSkin != null)

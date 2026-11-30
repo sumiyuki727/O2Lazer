@@ -1,9 +1,9 @@
 # 补丁清单与失败策略
 
-维护状态（2026-10-06）：现行补丁与原生缺口清单；当前 26 项；EX 锁血/F 使用原生结果接口，没有新增补丁。
+1.0.0 最终版针对 2026.1117.0-lazer，仍有 26 项补丁。使用反射的账号风险与停止维护原因见[中文公告](../README.zh-CN.md)。
 文档职责与最新状态入口见[索引](README.md)。
 
-这份清单对应 `Composition/O2JamCompatibilityPatches.cs` 的安装顺序和当前 osu!lazer 2026.1005.0。总安装器只负责跨模块组装；具体补丁仍归所属功能，工作谱面钩子位于 `Host/Beatmaps`，BMS 共存适配位于 `Host/Compatibility`。每项先尝试复用原生入口；表中的缺口是当前必须进入原生私有路径的原因。更新宿主版本时，应逐项确认缺口是否仍存在，能移回原生接口的补丁应删除。
+这份清单对应 `Composition/O2JamCompatibilityPatches.cs` 的安装顺序。总安装器负责跨模块组装，具体补丁归所属功能。工作谱面钩子位于 `Host/Beatmaps`，BMS 共存适配位于 `Host/Compatibility`。表中记录了每项适配依赖的宿主行为。
 
 | 补丁 | 级别 | 原生能力的缺口 |
 |---|---|---|
@@ -19,7 +19,7 @@
 | `O2JamModSelectAttributesPatch` | 可选 | Mod 选择器没有直接采用 O2Jam 难度属性的公开入口。 |
 | `O2JamManiaScoreRulesetSelectionPatch` | 必需 | 切换 ruleset 后，原生 Mod 转换不保证强制 Mania Score 的依赖。 |
 | `O2JamManiaScoreModAvailabilityPatch` | 必需 | 原生 Mod 选择界面不限制仅适用于 Mania Score 的 Mod。 |
-| `O2JamManiaScoreStatisticsPatch` | 可选 | 原生结果统计没有区分 Mania Score 的展示路径。 |
+| `O2JamManiaScoreStatisticsPatch` | 可选 | 原生结果统计没有区分 Mania Score 的展示路径。2026.1117.0 将成绩显示迁入 `ScoreInfoExtensions.GetStatisticsForDisplay(IScoreInfo)`，结果适配仅处理 O2Lazer 的本地 `ScoreInfo`。 |
 | `O2JamDifficultyCachePatch` | 可选 | 原生难度绑定不会直接采用已持久化的 Mania 星级。 |
 | `O2JamNativeDifficultyPersistencePatch` | 可选 | 原生启动后台从完整难度结果中只保存 StarRating，丢弃 MaxCombo；在该原生写入事务内保存已计算、已验证的 O2Lazer 基线属性，避免后置阶段重算。 |
 | `O2JamFileVerificationPatch` | 可选 | 原生 RealmFileStore.Add 会校验并修复文件，但不返回修复结果；观察本 ruleset 当前写入的校验结果，避免为缓存失效通知提前再读一次文件。 |
@@ -35,6 +35,10 @@
 | `O2JamEditorAccessPatch` | 可选 | 原生入口仍可尝试打开 O2Jam 谱面编辑器；原生 `Editor` 只允许 `ILegacyRuleset` 保存，因此该补丁用于提前拦截并给出明确提示。 |
 
 文件校验观察器仅在 O2Lazer 的同步 Add 调用内按线程、实例和预期 Hash 生效；其他文件库操作保持原生路径。它不改变校验布尔值，也不接管写入。安装失败保留原先提前校验；检查未被观察或回调失败时保守通知本 ruleset 的活动所有者。升级宿主须复核私有校验方法签名和调用路径；若原生提供修复结果入口，应删除该观察器。2026-10-03 已通过 121 项迁移/文件恢复回归和 BMS 两种载入顺序检查。
+
+2026-10-17 [导入定向重构](import-performance-2026-10-17.md)增加 Windows 批次内的健康
+文件校验及原生句柄保护；这些文件不再进入 Add，观察器只覆盖仍需原生 Add 的修复及回退
+路径。没有增加补丁目标或改变原生校验结果，其他平台仍走原生提交时校验。
 
 2026-10-08 回放保存子项继续使用原有 Player prefix/postfix，没有增加安装目标。
 新增缓存的 `Player.DrawableRuleset` 属性用于保留原生观看回放时不重复保存的分支；

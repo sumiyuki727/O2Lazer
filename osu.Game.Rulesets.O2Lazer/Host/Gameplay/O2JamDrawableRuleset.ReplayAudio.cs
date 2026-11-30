@@ -26,7 +26,7 @@ public partial class O2JamDrawableRuleset
 
     private void collectReplayKeySound(JudgementResult result)
     {
-        if (HasReplayLoaded.Value && !AutomaticallyPlayKeySounds)
+        if (HasReplayLoaded.Value)
             replayKeySounds.Apply(result);
     }
 
@@ -42,7 +42,7 @@ public partial class O2JamDrawableRuleset
     private void updateReplayAudio()
     {
         if (!replayAudioSeekPending || !HasReplayLoaded.Value || gameplayClock == null || gameplayTrack == null
-            || AutomaticallyPlayKeySounds || FrameStableClock.IsCatchingUp.Value || FrameStableClock.WaitingOnFrames.Value)
+            || FrameStableClock.IsCatchingUp.Value || FrameStableClock.WaitingOnFrames.Value)
             return;
         // OnSeek precedes replay catch-up. Wait for the native replay clock, including its final
         // sub-200 ms catch-up frames, before selecting historical hits for the destination.

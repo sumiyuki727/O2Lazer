@@ -30,7 +30,7 @@
              Keep the NuGet audit visible; see docs/development.md for the current advisory. -->
         <PackageReference Include="AutoMapper" Version="13.0.1" PrivateAssets="all" />
         <!-- Native APIMod annotations are reflected when ScoreInfo serialises replay settings. -->
-        <PackageReference Include="MessagePack.Annotations" Version="3.1.8" PrivateAssets="all" />
+        <PackageReference Include="MessagePack.Annotations" Version="3.1.12" PrivateAssets="all" />
         <Reference Include="osu.Game">
             <HintPath>$(OsuGameProjectPath)</HintPath>
             <Private>true</Private>

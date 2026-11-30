@@ -18,9 +18,6 @@ internal static class O2JamStarRatingMetadata
 
     private static string maniaMaxComboCurrentPrefix => $"{ManiaMaxComboPrefix}1:{O2JamManiaStarRating.CacheVersion}:";
 
-    public static string CreateO2JamTag(ushort level) =>
-        o2jam_current_prefix + O2JamDifficultyRating.FromLevel(level).ToString("R", CultureInfo.InvariantCulture);
-
     public static double? ReadO2Jam(string tags)
     {
         foreach (var tag in splitTags(tags))
@@ -75,11 +72,6 @@ internal static class O2JamStarRatingMetadata
         ReadMania(beatmap).HasValue
         && (O2JamImportMetadata.Read(beatmap.Metadata.Tags, out _) != O2JamImportMetadataStatus.Valid
             || ReadManiaMaxCombo(beatmap.Metadata.Tags).HasValue);
-
-    public static double GetO2JamStars(IBeatmapInfo beatmap) =>
-        O2JamImportMetadata.Read(beatmap.Metadata.Tags, out var metadata) == O2JamImportMetadataStatus.Valid
-            ? O2JamDifficultyRating.FromLevel(metadata!.Level)
-            : ReadO2Jam(beatmap.Metadata.Tags) ?? O2JamDifficultyRating.FromLevel(resolveLegacyLevel(beatmap));
 
     public static ushort ResolveLevel(IBeatmapInfo beatmap) =>
         O2JamImportMetadata.Read(beatmap.Metadata.Tags, out var metadata) == O2JamImportMetadataStatus.Valid

@@ -390,7 +390,7 @@ public class O2JamModTest
         beatmap.BeatmapInfo.Ruleset = ruleset.RulesetInfo;
         beatmap.BeatmapInfo.Hash = "mod-test-chart";
         beatmap.ControlPointInfo.Add(0, new TimingControlPoint { BeatLength = 500 });
-        beatmap.MeasureLineTimes.AddRange([0, 2000, 4000]);
+        beatmap.MeasureLineTimes = [0, 2000, 4000];
         beatmap.AutomaticAudioEvents.Add(new O2JamAudioEvent(0, 1000, 80, 0.25f));
 
         for (var column = 0; column < O2JamBeatmap.ColumnCount; column++)

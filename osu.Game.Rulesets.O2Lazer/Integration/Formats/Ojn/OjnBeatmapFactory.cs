@@ -23,16 +23,23 @@ public sealed class OjnBeatmapFactory
         beatmap.Difficulty.CircleSize = O2JamBeatmap.ColumnCount;
         beatmap.Difficulty.SliderMultiplier = 1;
         beatmap.Difficulty.OverallDifficulty = System.Math.Clamp((int)chart.Level, 0, 10);
+        var previousStart = double.NegativeInfinity;
+        var requiresSort = false;
         // Native difficulty consumes absolute object times, not gameplay samples, measure
         // lines or source positions. Build its input once without a gameplay intermediate.
         foreach (var note in chart.Notes.Where(note => note.IsPlayable))
         {
             var start = timingMap.TimeAt(note.Position);
+            requiresSort |= start.CompareTo(previousStart) < 0;
+            previousStart = start;
             beatmap.HitObjects.Add(note.Type == OjnNoteType.Hold && note.EndPosition is { } end
                 ? new HoldNote { StartTime = start, Duration = timingMap.TimeAt(end) - start, Column = note.Channel - 2 }
                 : new Note { StartTime = start, Column = note.Channel - 2 });
         }
-        beatmap.HitObjects = beatmap.HitObjects.OrderBy(hitObject => hitObject.StartTime).ToList();
+        // Reader charts are already ordered and positive BPM preserves that order. Keep
+        // stable sorting for documents supplied by other callers without copying normal input.
+        if (requiresSort)
+            beatmap.HitObjects = beatmap.HitObjects.OrderBy(hitObject => hitObject.StartTime).ToList();
         return beatmap;
     }
 
@@ -49,7 +56,9 @@ public sealed class OjnBeatmapFactory
 
         beatmap.Difficulty.OverallDifficulty = System.Math.Clamp((int)chart.Level, 0, 10);
         addTimingPoints(beatmap, document.Metadata.InitialBpm, chart.BpmEvents.Select(change => change.ToGameplay()));
-        addMeasureLines(beatmap, chart);
+        var measures = new O2JamMeasureMap(timingMap, chart);
+        beatmap.MeasureLineTimes = measures;
+        beatmap.SourceMeasureTickLengths = measures.TickLengths;
 
         foreach (var note in chart.Notes)
         {
@@ -122,23 +131,4 @@ public sealed class OjnBeatmapFactory
         }
     }
 
-    private static void addMeasureLines(O2JamBeatmap beatmap, OjnChart chart)
-    {
-        var accumulatedReduction = 0d;
-        var fractions = chart.MeasureFractions.ToDictionary(fraction => fraction.Measure, fraction => fraction.Fraction);
-
-        for (var rawMeasure = 0u; rawMeasure <= chart.MeasureCount; rawMeasure++)
-        {
-            if (rawMeasure > 0 && fractions.TryGetValue(checked((int)rawMeasure), out var fraction))
-                accumulatedReduction += 1 - fraction;
-
-            var position = rawMeasure - accumulatedReduction;
-            beatmap.MeasureLineTimes.Add(beatmap.TimingMap.TimeAt(position));
-            if (rawMeasure < chart.MeasureCount)
-            {
-                var length = fractions.TryGetValue(checked((int)rawMeasure + 1), out var measureFraction) ? measureFraction : 1;
-                beatmap.SourceMeasureTickLengths.Add((int)System.Math.Clamp(System.Math.Floor(length * 192 + 0.5), 0, ushort.MaxValue));
-            }
-        }
-    }
 }

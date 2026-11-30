@@ -44,22 +44,6 @@ public sealed class OjnReader
         this.limits = limits;
     }
 
-    internal static bool RequiresLegacyEncodingMigration(string path)
-    {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 268, FileOptions.RandomAccess);
-        Span<byte> header = stackalloc byte[268];
-        if (stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false) < header.Length)
-            return true;
-
-        // Encrypted headers cannot expose a version without a full decode, so migrate them once.
-        if (header[..3].SequenceEqual("new"u8))
-            return true;
-
-        // Source timestamps do not change when our decoder changes. Revisit non-ASCII metadata
-        // once per encoding revision, including Korean packs labelled with Chinese-client versions.
-        return getHeaderFields(header).Any(field => field.Any(value => value >= 0x80));
-    }
-
     public OjnDocument Read(Stream stream)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -109,7 +93,22 @@ public sealed class OjnReader
         }
     }
 
-    public OjnDocument Read(byte[] source)
+    public OjnDocument Read(byte[] source) => read(source, null);
+
+    /// <summary>
+    /// Reads the requested charts with one shared decode budget, without materialising embedded images.
+    /// </summary>
+    public OjnDocument ReadCharts(byte[] source, IReadOnlyList<OjnDifficulty> difficulties)
+    {
+        ArgumentNullException.ThrowIfNull(difficulties);
+        if (difficulties.Count is < 1 or > 3 || difficulties.Any(difficulty => (uint)difficulty > 2)
+            || difficulties.Distinct().Count() != difficulties.Count)
+            throw new ArgumentException("Select one to three distinct OJN difficulties.", nameof(difficulties));
+
+        return read(source, difficulties);
+    }
+
+    private OjnDocument read(byte[] source, IReadOnlyList<OjnDifficulty>? difficulties)
     {
         ArgumentNullException.ThrowIfNull(source);
         limits.CheckSourceLength(source.LongLength);
@@ -119,12 +118,12 @@ public sealed class OjnReader
             throw new InvalidDataException("The OJN header is truncated.");
 
         using var reader = new BinaryReader(new MemoryStream(data, writable: false), Encoding.UTF8, leaveOpen: false);
-        var header = readHeader(reader, data);
+        var header = readHeader(reader, difficulties == null ? data : null);
         var charts = new List<OjnChart>(3);
         var budget = new OjnReadBudget(limits);
 
-        for (var index = 0; index < 3; index++)
-            charts.Add(readChart(reader, header, index, budget));
+        foreach (var difficulty in difficulties ?? [OjnDifficulty.EX, OjnDifficulty.NX, OjnDifficulty.HX])
+            charts.Add(readChart(reader, header, (int)difficulty, budget));
 
         return new OjnDocument(header.Metadata, charts);
     }
@@ -293,10 +292,11 @@ public sealed class OjnReader
         }
 
         var measureFractions = fractions.Select(pair => new OjnMeasureFraction(pair.Key, pair.Value)).ToArray();
-        var normalisedBpmEvents = bpmEvents.Select(evt => evt with { Position = normalisedPosition(evt.Position, fractions) });
+        var measureOffsets = CreateMeasureOffsets(measureFractions);
+        var normalisedBpmEvents = bpmEvents.Select(evt => evt with { Position = NormalisedPosition(evt.Position, measureOffsets) });
         var normalisedNotes = notes.Select(note => note with
         {
-            Position = normalisedPosition(note.Position, fractions),
+            Position = NormalisedPosition(note.Position, measureOffsets),
         });
         return new OjnChart((OjnDifficulty)difficultyIndex, header.Metadata.Levels[difficultyIndex],
             normalisedBpmEvents.OrderBy(evt => evt.Position).ToArray(), normaliseLongNotes(normalisedNotes.ToList()), measureFractions, measureCount);
@@ -361,20 +361,37 @@ public sealed class OjnReader
         return notes.Where((_, index) => !removed.Contains(index)).ToArray();
     }
 
-    private static double normalisedPosition(double rawPosition, SortedDictionary<int, double> fractions)
+    internal static (int Measure, double Reduction)[] CreateMeasureOffsets(IReadOnlyList<OjnMeasureFraction> sortedFractions)
     {
-        var position = rawPosition;
-        var measure = (int)Math.Floor(rawPosition);
-
-        foreach (var (fractionMeasure, fraction) in fractions)
+        var offsets = new (int Measure, double Reduction)[sortedFractions.Count];
+        var reduction = 0d;
+        for (var index = 0; index < sortedFractions.Count; index++)
         {
-            if (fractionMeasure > measure)
-                break;
-
-            position -= 1 - fraction;
+            var fraction = sortedFractions[index];
+            reduction += 1 - fraction.Fraction;
+            offsets[index] = (fraction.Measure, reduction);
         }
 
-        return position;
+        return offsets;
+    }
+
+    internal static double NormalisedPosition(double rawPosition, IReadOnlyList<(int Measure, double Reduction)> offsets)
+    {
+        // Packages may be unordered. Index the completed fraction table once so late events
+        // do not rescan every preceding change; a boundary includes the change at that measure.
+        var measure = (int)Math.Floor(rawPosition);
+        var lower = 0;
+        var upper = offsets.Count;
+        while (lower < upper)
+        {
+            var middle = lower + (upper - lower) / 2;
+            if (offsets[middle].Measure <= measure)
+                lower = middle + 1;
+            else
+                upper = middle;
+        }
+
+        return lower == 0 ? rawPosition : rawPosition - offsets[lower - 1].Reduction;
     }
 
     private static byte[] decryptIfNeeded(byte[] data)

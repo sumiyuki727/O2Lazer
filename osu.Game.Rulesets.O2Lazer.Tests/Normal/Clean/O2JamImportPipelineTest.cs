@@ -12,9 +12,11 @@ namespace osu.Game.Rulesets.O2Lazer.Tests.Normal.Clean;
 [TestFixture]
 public class O2JamImportPipelineTest
 {
-    [TestCase(false)]
-    [TestCase(true)]
-    public async Task NextBatchPreparationOverlapsWriteAndIsJoinedOnCancellation(bool cancel)
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public async Task NextBatchPreparationOverlapsWriteAndIsJoinedOnCancellation(bool cancel, bool splitByBytes)
     {
         var directory = Path.Combine(Path.GetTempPath(), $"o2lazer-prefetch-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
@@ -23,7 +25,8 @@ public class O2JamImportPipelineTest
         using var enteredPrepare = new ManualResetEventSlim();
         using var releasePrepare = new ManualResetEventSlim(!cancel);
         using var cancellation = new CancellationTokenSource();
-        var paths = Enumerable.Range(0, 17).Select(index =>
+        var firstBatchCount = splitByBytes ? 2 : 16;
+        var paths = Enumerable.Range(0, firstBatchCount + 1).Select(index =>
         {
             var path = Path.Combine(directory, $"source-{index:D2}.ojn");
             var data = OjnTestData.CreateChart();
@@ -44,7 +47,7 @@ public class O2JamImportPipelineTest
             releasePrepare.Wait();
             try { return planner.Create(path, previous); }
             finally { preparedExited = true; }
-        });
+        }, preparationBatchBytes: splitByBytes ? 4 * new FileInfo(paths[0]).Length : 64 * 1024 * 1024);
         var task = Task.Run(() => service.Refresh(paths, new Dictionary<string, O2JamImportedSource>(),
             null, null, cancellation.Token, null, committed: _ => Assert.That(writer.Calls, Is.GreaterThan(0))));
         try
@@ -60,10 +63,10 @@ public class O2JamImportPipelineTest
                 Assert.That(task.IsCompleted, Is.False, "Cancellation must await the in-flight source reader.");
                 releasePrepare.Set();
                 var exception = Assert.ThrowsAsync<O2JamImportCancelledException>(async () => await task.WaitAsync(TimeSpan.FromSeconds(5)))!;
-                Assert.That(exception.Summary.Imported, Is.EqualTo(16));
+                Assert.That(exception.Summary.Imported, Is.EqualTo(firstBatchCount));
             }
             else
-                Assert.That((await task.WaitAsync(TimeSpan.FromSeconds(5))).Imported, Is.EqualTo(17));
+                Assert.That((await task.WaitAsync(TimeSpan.FromSeconds(5))).Imported, Is.EqualTo(paths.Length));
             Assert.That(preparedExited, Is.True);
         }
         finally

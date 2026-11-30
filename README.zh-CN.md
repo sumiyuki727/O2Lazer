@@ -4,6 +4,14 @@
 
 [English](./README.md)
 
+## 停止维护与账号风险
+
+**O2Lazer 1.0.0 是最后一个版本，目标为 osu!lazer 2026.1117.0。请勿在用于登录 osu! 账号的客户端加载此 DLL。** 本版供归档与本地开发使用。今后的 lazer 更新可能影响谱面加载、成绩、回放或选歌界面。项目到此停止维护，后续不再提供兼容性更新或安全修复。
+
+2026 年 7 月 10 日，peppy 在 osu! 官方论坛回应插件和下载镜像问题时说明，规则集应实现游戏模式，禁止在规则集中使用反射，并警告这可能导致账号受限。[peppy 的论坛原文](https://osu.ppy.sh/community/forums/posts/10246901)
+
+O2Lazer 实现了 O2Jam 游戏模式，也通过反射和 Harmony 接入 lazer 的内部方法，用于读取外部谱面、保存本地回放和在选歌界面显示 O2Jam 数据。这些功能依赖的技术正是上述警告涉及的范围，因此我们决定停止维护。如需研究此版本，请使用独立的离线开发环境，并先备份 lazer 数据和原始 O2Jam 曲库。[宿主补丁清单](docs/compatibility-patches.md)
+
 当前范围：2026-10-06 已按用户决定结束本次原版客户端对齐，其余差异暂缓；不代表完整复刻所有客户端功能或已验收所有实机场景。入口见[文档索引](docs/README.md)，收尾结果见[近期复核](docs/recent-changes-review.md)。
 
 当前职责见[架构说明](docs/clean-rewrite-architecture.md)，待处理事项见[全项目审查清单](docs/architecture-audit.md)，阶段和验收见[重构路线图](docs/refactor-roadmap.md)。
@@ -47,14 +55,9 @@ O2Jam 的独立性时，才使用限定于本 ruleset 的兼容补丁，同时�
 
 ## 安装
 
-当前 `master` 开发构建以 osu!lazer **2026.1005.0** 为目标；为保持 ruleset 身份，程序集版本仍为
-**1.0.0**。第三个测试版为 [1.0.0-test3](https://github.com/sumiyuki727/O2Lazer/releases/tag/1.0.0-test3)，发布 DLL 不包含本地测试 bridge 或可选同步计时入口。
-下载发布 DLL 或使用匹配的 Game 与 Mania 二进制构建，退出 lazer 后替换
-数据目录 `rulesets` 下的 DLL，再启动游戏。备份请放在 `rulesets` 目录之外，不要同时安装两个
-O2Lazer 版本。现有导入与成绩关联预期保留，但存储迁移仍需明确验证。当前 replay 读取器接受带
-`o2lazer` 标记的 v5；重构前无标记 replay 属于测试实现，明确不在兼容范围。
-
-本版宿主的依赖核对、回归结果和实机验收范围见[2026.1005.0 适配记录](docs/lazer-20261005-compatibility.md)。
+在与 **2026.1117.0-lazer** 匹配的独立离线开发环境中，关闭客户端，将
+`osu.Game.Rulesets.O2Lazer.dll` 放入数据目录下的 `rulesets` 文件夹。旧 DLL 的备份请放在该文件夹之外。
+回放读取器支持带标记的 v5 回放，重构前无标记的测试回放不受支持。[1.0.0 发布、校验值与验证范围](https://github.com/sumiyuki727/O2Lazer/releases/tag/1.0.0)
 
 ## 导入曲库
 

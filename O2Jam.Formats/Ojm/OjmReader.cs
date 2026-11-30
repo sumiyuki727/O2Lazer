@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 
 namespace O2Jam.Formats.Ojm;
 
@@ -28,7 +29,11 @@ public sealed class OjmReader
     /// only when the consumer first requests that specific sound.
     /// </summary>
     public OjmArchive ReadLazy(string path, IReadOnlySet<int>? sampleIds = null)
+        => ReadLazy(path, sampleIds, CancellationToken.None);
+
+    internal OjmArchive ReadLazy(string path, IReadOnlySet<int>? sampleIds, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         path = Path.GetFullPath(path);
@@ -43,10 +48,11 @@ public sealed class OjmReader
         _ = reader.ReadByte();
         var archive = signature switch
         {
-            "OMC" or "OJM" => readOmcLazy(reader, source, signature == "OMC", sampleIds, budget),
-            "M30" => readM30Lazy(reader, source, sampleIds, budget),
+            "OMC" or "OJM" => readOmcLazy(reader, source, signature == "OMC", sampleIds, budget, token),
+            "M30" => readM30Lazy(reader, source, sampleIds, budget, token),
             _ => throw new InvalidDataException("The file does not contain a supported OJM signature."),
         };
+        token.ThrowIfCancellationRequested();
         source.Validate(stream);
         return archive;
     }
@@ -196,7 +202,7 @@ public sealed class OjmReader
         return new OjmArchive(samples);
     }
 
-    private static OjmArchive readOmcLazy(BinaryReader reader, OjmLazySource source, bool encryptedWave, IReadOnlySet<int>? sampleIds, OjmLazyReadBudget budget)
+    private static OjmArchive readOmcLazy(BinaryReader reader, OjmLazySource source, bool encryptedWave, IReadOnlySet<int>? sampleIds, OjmLazyReadBudget budget, CancellationToken token)
     {
         var effectCount = reader.ReadUInt16();
         var backgroundCount = reader.ReadUInt16();
@@ -211,6 +217,7 @@ public sealed class OjmReader
         seek(reader, effectOffset, reader.BaseStream.Length);
         for (var index = 0; index < effectCount; index++)
         {
+            token.ThrowIfCancellationRequested();
             ensureRemaining(reader, 56);
             var name = decodeName(reader.ReadBytes(32));
             var audioFormat = reader.ReadUInt16();
@@ -251,6 +258,7 @@ public sealed class OjmReader
         seek(reader, backgroundOffset, reader.BaseStream.Length);
         for (var index = 0; index < backgroundCount; index++)
         {
+            token.ThrowIfCancellationRequested();
             ensureRemaining(reader, 36);
             var name = decodeName(reader.ReadBytes(32));
             var size = reader.ReadUInt32();
@@ -311,7 +319,7 @@ public sealed class OjmReader
         return new OjmArchive(samples);
     }
 
-    private static OjmArchive readM30Lazy(BinaryReader reader, OjmLazySource source, IReadOnlySet<int>? sampleIds, OjmLazyReadBudget budget)
+    private static OjmArchive readM30Lazy(BinaryReader reader, OjmLazySource source, IReadOnlySet<int>? sampleIds, OjmLazyReadBudget budget, CancellationToken token)
     {
         _ = reader.ReadUInt32();
         var encodingCode = reader.ReadUInt32();
@@ -328,6 +336,7 @@ public sealed class OjmReader
 
         for (var index = 0u; index < sampleCount && reader.BaseStream.Position + 52 <= reader.BaseStream.Length; index++)
         {
+            token.ThrowIfCancellationRequested();
             var name = decodeName(reader.ReadBytes(32));
             var size = reader.ReadUInt32();
             var codecCode = reader.ReadUInt16();

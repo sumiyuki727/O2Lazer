@@ -59,9 +59,7 @@ public static class O2JamRandomBeatmapTransform
             return new O2JamSourcePosition(measure, Math.Max(0, (int)Math.Floor((position - measure) * 192)));
         }
 
-        var rawMeasure = beatmap.MeasureLineTimes.BinarySearch(time);
-        if (rawMeasure < 0)
-            rawMeasure = Math.Max(0, ~rawMeasure - 1);
+        var rawMeasure = O2JamMeasureMap.FindMeasure(beatmap.MeasureLineTimes, time);
         var offset = position - beatmap.TimingMap.PositionAt(beatmap.MeasureLineTimes[rawMeasure]);
         if (rawMeasure == beatmap.MeasureLineTimes.Count - 1 && offset >= 1)
         {

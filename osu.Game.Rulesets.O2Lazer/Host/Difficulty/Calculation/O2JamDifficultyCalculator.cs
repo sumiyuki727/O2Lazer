@@ -136,7 +136,7 @@ public sealed class O2JamDifficultyCalculator : DifficultyCalculator
                 || !string.Equals(info.MD5Hash, O2JamBeatmapIdentity.Md5FromSource(bytes, projection.Difficulty), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The committed OJN does not match its difficulty identity.");
             var document = new OjnReader(OjnMetadataEncoding.Automatic,
-                projection.EncodingFallback is { } encoding ? () => encoding : null).Read(bytes);
+                projection.EncodingFallback is { } encoding ? () => encoding : null).ReadCharts(bytes, [projection.Difficulty.ToFormat()]);
             var beatmap = new OjnBeatmapFactory().CreateDifficultyProjection(document, projection.Difficulty);
             beatmap.BeatmapInfo = info.Clone();
             return beatmap;

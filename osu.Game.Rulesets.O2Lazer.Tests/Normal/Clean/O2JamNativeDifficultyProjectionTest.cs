@@ -52,4 +52,36 @@ public class O2JamNativeDifficultyProjectionTest
         cancellation.Cancel();
         Assert.Throws<OperationCanceledException>(() => O2JamManiaStarRating.CalculateBaselineAttributes(projection, cancellation.Token));
     }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ProjectionPreservesStableTimingOrderForOrderedAndUnorderedDocuments(bool ordered)
+    {
+        var original = new OjnReader().Read(OjnTestData.CreateChart());
+        var chart = original.Charts[0];
+        OjnNoteEvent[] notes =
+        [
+            new(1, 2, 0, 100, 0, OjnNoteType.Hold, OjnSampleKind.KeySound, 1.5),
+            new(0, 4, 0, 100, 0, OjnNoteType.Tap, OjnSampleKind.KeySound),
+            new(0, 3, 0, 100, 0, OjnNoteType.Tap, OjnSampleKind.KeySound),
+            new(0.5, 9, 0, 100, 0, OjnNoteType.Tap, OjnSampleKind.Background),
+            new(0.75, 8, 0, 100, 0, OjnNoteType.Tap, OjnSampleKind.KeySound),
+        ];
+        if (ordered)
+            notes = notes.OrderBy(note => note.Position).ToArray();
+        var document = new OjnDocument(original.Metadata,
+            [new OjnChart(chart.Difficulty, chart.Level, chart.BpmEvents, notes, chart.MeasureFractions, chart.MeasureCount)]);
+        var factory = new OjnBeatmapFactory();
+        var gameplay = factory.Create(document, O2JamDifficulty.EX);
+        var projection = factory.CreateDifficultyProjection(document, O2JamDifficulty.EX);
+        Assert.That(projection.HitObjects.Select(note => (note.StartTime, note.Column, Duration: (note as HoldNote)?.Duration)),
+            Is.EqualTo(gameplay.HitObjects.Select(note => (note.StartTime, note.Column, Duration: (note as HoldNote)?.Duration))));
+        var expected = O2JamManiaStarRating.CalculateAttributes(gameplay, [], false);
+        var actual = O2JamManiaStarRating.CalculateBaselineAttributes(projection);
+        Assert.Multiple(() =>
+        {
+            Assert.That(actual.StarRating, Is.EqualTo(expected.StarRating));
+            Assert.That(actual.MaxCombo, Is.EqualTo(expected.MaxCombo));
+        });
+    }
 }

@@ -135,7 +135,7 @@ public sealed class O2JamWorkingBeatmap : WorkingBeatmap
 
     protected override ISkin GetSkin()
     {
-        var skin = sampleSkin = new O2JamBeatmapSkin(resources.Archive, audioManager);
+        var skin = sampleSkin = new O2JamBeatmapSkin(resources.Archive, audioManager, resources);
 
         if (Beatmap is O2JamBeatmap beatmap)
         {
@@ -147,7 +147,13 @@ public sealed class O2JamWorkingBeatmap : WorkingBeatmap
         return skin;
     }
 
-    internal void DisposeCachedResources() => sampleSkin?.Dispose();
+    internal void DisposeCachedResources()
+    {
+        if (sampleSkin != null)
+            sampleSkin.Dispose();
+        else
+            resources.Dispose();
+    }
 
     protected override Storyboard GetStoryboard() => new()
     {

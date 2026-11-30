@@ -263,7 +263,7 @@ public partial class O2JamStarRatingDisplayTest
     {
         var ruleset = new O2LazerRuleset();
         var beatmap = createBeatmap(ruleset.RulesetInfo, 75, 3.25);
-        beatmap.Metadata.Tags = O2JamStarRatingMetadata.CreateO2JamTag(75);
+        beatmap.Metadata.Tags = LegacyStarRatingTestData.TagFromLevel(75);
         using var cache = new TestDifficultyCache(ruleset.RulesetInfo);
         var binding = cache.GetBindableDifficulty(beatmap);
 
@@ -473,7 +473,7 @@ public partial class O2JamStarRatingDisplayTest
     {
         DifficultyName = $"EX Lv.{level}",
         StarRating = stars,
-        Metadata = new BeatmapMetadata { Tags = $"{O2JamStarRatingMetadata.CreateO2JamTag(level)} {O2JamStarRatingMetadata.ManiaVersionTag}" },
+        Metadata = new BeatmapMetadata { Tags = $"{LegacyStarRatingTestData.TagFromLevel(level)} {O2JamStarRatingMetadata.ManiaVersionTag}" },
     };
 
     private static void assertDisplayed(TestDifficultyCache cache, IBindable<StarDifficulty> binding, double expected) =>

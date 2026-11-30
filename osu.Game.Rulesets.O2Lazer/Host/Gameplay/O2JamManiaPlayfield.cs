@@ -1,8 +1,13 @@
+using System;
+using System.Reflection.Emit;
 using JetBrains.Annotations;
 using osu.Framework.Allocation;
 using osu.Game.Rulesets.Mania;
 using osu.Game.Rulesets.Mania.Beatmaps;
 using osu.Game.Rulesets.Mania.UI;
+using osu.Game.Rulesets.Mania.Objects;
+using osu.Game.Rulesets.Objects;
+using osu.Game.Rulesets.UI;
 using osu.Game.Rulesets.O2Lazer.Objects;
 using osu.Game.Rulesets.O2Lazer.UI.Objects;
 
@@ -10,6 +15,27 @@ namespace osu.Game.Rulesets.O2Lazer.UI;
 
 public partial class O2JamManiaPlayfield : ManiaPlayfield
 {
+    // Stage.Remove(HitObject) routes to a column, while its BarLine Add overload uses the
+    // stage's own manager. Call the public Playfield body to free that same native entry.
+    private static readonly Func<Playfield, HitObject, bool> removeStageObject = createStageRemoval();
+
+    private static Func<Playfield, HitObject, bool> createStageRemoval()
+    {
+        var method = new DynamicMethod(nameof(RemoveBarLine), typeof(bool), [typeof(Playfield), typeof(HitObject)], typeof(O2JamManiaPlayfield).Module);
+        var il = method.GetILGenerator();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, typeof(Playfield).GetMethod(nameof(Remove), [typeof(HitObject)])!);
+        il.Emit(OpCodes.Ret);
+        return method.CreateDelegate<Func<Playfield, HitObject, bool>>();
+    }
+
+    internal void RemoveBarLine(BarLine line)
+    {
+        foreach (var stage in Stages)
+            removeStageObject(stage, line);
+    }
+
     public O2JamManiaPlayfield(System.Collections.Generic.List<StageDefinition> stageDefinitions)
         : base(stageDefinitions)
     {

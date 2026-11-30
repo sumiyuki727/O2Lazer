@@ -37,7 +37,7 @@ internal static class O2JamManiaScoreStatisticsPatch
             var harmony = new Harmony(harmony_id);
             try
             {
-                var scoreTarget = AccessTools.Method(typeof(ScoreInfo), nameof(ScoreInfo.GetStatisticsForDisplay));
+                var scoreTarget = AccessTools.Method(typeof(ScoreInfoExtensions), nameof(ScoreInfoExtensions.GetStatisticsForDisplay), [typeof(IScoreInfo)]);
                 var scorePostfix = AccessTools.Method(typeof(O2JamManiaScoreStatisticsPatch), nameof(adaptScoreStatistics));
                 var gameplayTarget = AccessTools.Method(typeof(JudgementCountController), "load");
                 var gameplayTranspiler = AccessTools.Method(typeof(O2JamManiaScoreStatisticsPatch), nameof(adaptGameplayStatistics));
@@ -60,16 +60,17 @@ internal static class O2JamManiaScoreStatisticsPatch
         }
     }
 
-    private static void adaptScoreStatistics(ScoreInfo __instance, ref IEnumerable<HitResultDisplayStatistic> __result)
+    private static void adaptScoreStatistics(IScoreInfo scoreInfo, ref IEnumerable<HitResultDisplayStatistic> __result)
     {
-        if (!isO2Lazer(__instance.Ruleset))
+        // The host also calls this extension for online and multiplayer scores.
+        if (scoreInfo is not ScoreInfo localScore || !isO2Lazer(localScore.Ruleset))
             return;
 
-        if (O2JamGameplayProfile.UsesManiaScore(__instance.Mods))
+        if (O2JamGameplayProfile.UsesManiaScore(localScore.Mods))
         {
             __result = maniaPresentation.GetHitResultsForDisplay()
                                         .Select(result => new HitResultDisplayStatistic(result.result,
-                                            __instance.Statistics.GetValueOrDefault(result.result), null, result.displayName));
+                                            localScore.Statistics.GetValueOrDefault(result.result), null, result.displayName));
             return;
         }
 

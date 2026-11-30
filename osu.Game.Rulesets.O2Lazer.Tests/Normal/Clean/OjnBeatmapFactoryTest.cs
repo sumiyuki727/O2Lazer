@@ -7,6 +7,7 @@ using System.Text;
 using NUnit.Framework;
 using O2Jam.Core;
 using O2Jam.Formats.Ojn;
+using osu.Game.Rulesets.Mania.Objects;
 using osu.Game.Rulesets.O2Lazer.Audio;
 using osu.Game.Rulesets.O2Lazer.Beatmaps;
 using osu.Game.Rulesets.O2Lazer.Integration.Formats.Ojn;
@@ -70,6 +71,43 @@ public class OjnBeatmapFactoryTest
         var document = new OjnReader().Read(bytes);
         var automaticAudio = new OjnBeatmapFactory().Create(document, OjnDifficulty.EX).AutomaticAudioEvents.Single();
         Assert.That(automaticAudio.Kind, Is.EqualTo(O2JamAudioEventKind.Background));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void MultipleFractionsKeepGameplayProjectionAndMeasureLinesAligned(bool selectedChart)
+    {
+        var original = OjnTestData.CreateChart();
+        var bytes = new byte[original.Length + 12];
+        original.CopyTo(bytes, 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(64), 5);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(288), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(292), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(296), (uint)bytes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(348), 3);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(372), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(378), 1);
+        BinaryPrimitives.WriteSingleLittleEndian(bytes.AsSpan(380), 1.5f);
+        using var stream = new MemoryStream(bytes, writable: false);
+        var reader = new OjnReader();
+        var document = selectedChart ? reader.ReadChart(stream, OjnDifficulty.EX) : reader.Read(bytes);
+        var factory = new OjnBeatmapFactory();
+        var beatmap = factory.Create(document, O2JamDifficulty.EX);
+        var hold = (O2JamHoldNote)beatmap.HitObjects.Single();
+        var projection = (HoldNote)factory.CreateDifficultyProjection(document, O2JamDifficulty.EX).HitObjects.Single();
+        double[] expectedMeasureTimes = [0, 1000, 2000, 3500, 4500];
+        int[] expectedTickLengths = [96, 192, 288, 192];
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(hold.StartTime, Is.Zero);
+            Assert.That(hold.EndTime, Is.EqualTo(3500));
+            Assert.That(projection.StartTime, Is.EqualTo(hold.StartTime));
+            Assert.That(projection.EndTime, Is.EqualTo(hold.EndTime));
+            Assert.That(beatmap.MeasureLineTimes, Is.EqualTo(expectedMeasureTimes));
+            Assert.That(beatmap.SourceMeasureTickLengths, Is.EqualTo(expectedTickLengths));
+            Assert.That(document.Charts[0].Notes.Single().RawEndPosition, Is.EqualTo(new OjnRawPosition(3, 0)));
+        });
     }
 
     [Test]

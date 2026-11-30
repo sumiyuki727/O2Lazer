@@ -100,7 +100,7 @@ public class O2JamManiaStarRatingTest
 
         var expected = new ManiaDifficultyCalculator(maniaRuleset.RulesetInfo, new FlatWorkingBeatmap(mania))
                        .Calculate([nativeMod]).StarRating;
-        var actual = O2JamManiaStarRating.CalculatePreprocessed(o2jam, [o2JamMod]);
+        var actual = O2JamManiaStarRating.CalculateAttributes(o2jam, [o2JamMod], true).StarRating;
 
         Assert.That(actual, Is.EqualTo(expected).Within(1e-12));
     }

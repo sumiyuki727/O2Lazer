@@ -12,9 +12,9 @@ public class O2JamStarRatingMetadataTest
     [TestCase(119)]
     [TestCase(65535)]
     [SetCulture("fr-FR")]
-    public void RoundTripsO2JamStarsIndependentlyOfDisplayCulture(int level)
+    public void ReadsLegacyO2JamStarsIndependentlyOfDisplayCulture(int level)
     {
-        var tag = O2JamStarRatingMetadata.CreateO2JamTag((ushort)level);
+        var tag = LegacyStarRatingTestData.TagFromLevel((ushort)level);
         Assert.Multiple(() =>
         {
             Assert.That(tag, Does.Not.Contain(","));
@@ -40,7 +40,7 @@ public class O2JamStarRatingMetadataTest
     [TestCase("garbage")]
     public void InvalidValuesRequireRefresh(string value)
     {
-        var tag = O2JamStarRatingMetadata.CreateO2JamTag(0);
+        var tag = LegacyStarRatingTestData.TagFromLevel(0);
         var prefix = tag[..(tag.LastIndexOf(':') + 1)];
         Assert.That(O2JamStarRatingMetadata.ReadO2Jam(prefix + value), Is.Null);
     }
@@ -62,7 +62,7 @@ public class O2JamStarRatingMetadataTest
         Assert.Multiple(() =>
         {
             Assert.That(O2JamStarRatingMetadata.ReadMania(beatmap), Is.EqualTo(beatmap.StarRating));
-            Assert.That(O2JamStarRatingMetadata.GetO2JamStars(beatmap), Is.EqualTo(11.9).Within(0.000001));
+            Assert.That(O2JamStarRatingMetadata.ResolveLevel(beatmap), Is.EqualTo(119));
         });
         beatmap.DifficultyName = "Edited name";
         Assert.That(O2JamStarRatingMetadata.ResolveLevel(beatmap), Is.Zero);

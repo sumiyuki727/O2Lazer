@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
-using System.Runtime.ExceptionServices;
 using System.Threading;
 using O2Jam.Formats.Ojn;
 using osu.Framework.Extensions;
@@ -27,6 +26,7 @@ namespace osu.Game.Rulesets.O2Lazer.Import;
 internal enum O2JamLibraryWriteStage
 {
     FilesReserved,
+    FilesPrepared,
     RequestWritten,
     BeforeCommit,
     DifficultySourceWritten,
@@ -50,6 +50,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
     private int completedBatches;
     private readonly bool observeNativeFileChecks;
     private readonly OjnReadLimits sourceLimits;
+    private readonly O2JamRealmDifficultyCacheStore difficultyStore;
     private bool warnedAboutFileObservation;
 
     public int PendingNotifications => notifications.Count;
@@ -71,144 +72,23 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
             .Select(entry => new O2JamLibraryDifficultySource(entry.Key, entry.Value.Source)).ToArray();
     }
 
-    byte[] IO2JamLibraryDifficultyStore.ReadDifficultySource(O2JamLibraryDifficultySource source)
-    {
-        using var stream = files.Storage.GetStream(new RealmFile { Hash = source.Source.SourceHash!.ToLowerInvariant() }.GetStoragePath());
-        return sourceLimits.ReadSource(stream);
-    }
+    byte[] IO2JamLibraryDifficultyStore.ReadDifficultySource(O2JamLibraryDifficultySource source) =>
+        difficultyStore.ReadSource(source);
 
     O2JamLibraryDifficultySource IO2JamLibraryDifficultyStore.RefreshDifficultySource(O2JamLibraryDifficultySource source,
-                                                                                    CancellationToken cancellationToken) => realm.Run(database =>
-        refreshDifficultySource(database, source, cancellationToken));
-
-    private static O2JamLibraryDifficultySource refreshDifficultySource(Realm database, O2JamLibraryDifficultySource source, CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        var set = findDifficultySet(database, source);
-        var caches = source.Source.DifficultyIdentities!.Select(identity =>
-            readDifficultyCache(findDifficultyBeatmap(set, source, identity.Difficulty), identity.Difficulty))
-            .OfType<O2JamImportDifficultyCache>().ToArray();
-        return source with { Source = source.Source with { ManiaCache = caches } };
-    }
+        CancellationToken cancellationToken) => difficultyStore.RefreshSource(source, cancellationToken);
 
     IReadOnlyList<O2JamLibraryDifficultySourceCheck> IO2JamLibraryDifficultyBatchStore.RefreshDifficultySources(
-        IReadOnlyList<O2JamLibraryDifficultySource> sources, CancellationToken cancellationToken) => realm.Run(database =>
-    {
-        if (sources.Count > O2JamLibraryDifficultyProcessor.BatchSize)
-            throw new ArgumentOutOfRangeException(nameof(sources));
-        var checks = new List<O2JamLibraryDifficultySourceCheck>();
-        foreach (var source in sources)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            try { checks.Add(new O2JamLibraryDifficultySourceCheck(refreshDifficultySource(database, source, cancellationToken))); }
-            catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException)
-            {
-                checks.Add(new O2JamLibraryDifficultySourceCheck(source, exception));
-            }
-        }
-        return (IReadOnlyList<O2JamLibraryDifficultySourceCheck>)checks;
-    });
+        IReadOnlyList<O2JamLibraryDifficultySource> sources, CancellationToken cancellationToken) =>
+        difficultyStore.RefreshSources(sources, cancellationToken);
 
-    private static BeatmapSetInfo findDifficultySet(Realm database, O2JamLibraryDifficultySource source)
-    {
-        var set = database.Find<BeatmapSetInfo>(source.Source.SetId);
-        // Results belong to committed content, never to a replacement at its former path.
-        if (set is not { DeletePending: false } || !isOwnedByO2Lazer(set)
-            || !string.Equals(findSourceHash(set, Path.GetFileName(source.Path)), source.Source.SourceHash, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("The imported source changed before its difficulty cache could be committed.");
-        return set;
-    }
-
-    private static BeatmapInfo findDifficultyBeatmap(BeatmapSetInfo set, O2JamLibraryDifficultySource source, O2Jam.Core.O2JamDifficulty difficulty)
-    {
-        var beatmap = set.Beatmaps.Single(candidate => candidate.Ruleset.ShortName == O2LazerIdentity.ShortName
-            && string.Equals(candidate.Hash, O2JamBeatmapIdentity.FromSource(source.Source.SourceHash!, difficulty), StringComparison.OrdinalIgnoreCase));
-        var identity = source.Source.DifficultyIdentities!.Single(candidate => candidate.Difficulty == difficulty);
-        if (!string.Equals(beatmap.MD5Hash, identity.Md5Hash, StringComparison.OrdinalIgnoreCase)
-            || O2JamImportMetadata.Read(beatmap.Metadata.Tags, out var projection) != O2JamImportMetadataStatus.Valid
-            || projection!.ProjectionVersion != O2JamImportMetadata.ProjectionVersion || projection.Difficulty != difficulty)
-            throw new InvalidDataException("The difficulty projection changed before its cache could be committed.");
-        return beatmap;
-    }
-
-    private static O2JamImportDifficultyCache? readDifficultyCache(BeatmapInfo beatmap, O2Jam.Core.O2JamDifficulty difficulty) =>
-        O2JamStarRatingMetadata.HasCurrentManiaVersion(beatmap.Metadata.Tags)
-        && O2JamStarRatingMetadata.ReadMania(beatmap) is { } stars
-        && O2JamStarRatingMetadata.ReadManiaMaxCombo(beatmap.Metadata.Tags) is { } maxCombo
-            ? new O2JamImportDifficultyCache(difficulty, stars, maxCombo, O2JamManiaStarRating.CacheVersion)
-            : null;
-
-    void IO2JamLibraryDifficultyStore.WriteDifficulties(O2JamLibraryDifficultySource source, IReadOnlyList<O2JamImportDifficultyCache> difficulties,
-                                                        CancellationToken cancellationToken)
-    {
-        var result = writeDifficultyBatch([new O2JamLibraryDifficultyCacheWrite(source, difficulties)], cancellationToken)[0];
-        if (result.Failure != null)
-            ExceptionDispatchInfo.Capture(result.Failure).Throw();
-    }
+    void IO2JamLibraryDifficultyStore.WriteDifficulties(O2JamLibraryDifficultySource source,
+        IReadOnlyList<O2JamImportDifficultyCache> difficulties, CancellationToken cancellationToken) =>
+        difficultyStore.WriteSource(source, difficulties, cancellationToken);
 
     IReadOnlyList<O2JamLibraryDifficultyOutcome> IO2JamLibraryDifficultyBatchStore.WriteDifficultyBatch(
-        IReadOnlyList<O2JamLibraryDifficultyCacheWrite> writes, CancellationToken cancellationToken) => writeDifficultyBatch(writes, cancellationToken);
-
-    private IReadOnlyList<O2JamLibraryDifficultyOutcome> writeDifficultyBatch(IReadOnlyList<O2JamLibraryDifficultyCacheWrite> writes,
-                                                                            CancellationToken cancellationToken)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        if (writes.Count > O2JamLibraryDifficultyProcessor.BatchSize)
-            throw new ArgumentOutOfRangeException(nameof(writes));
-        if (writes.Count == 0)
-            return [];
-        var updated = new List<BeatmapInfo>();
-        var results = new O2JamLibraryDifficultyOutcome[writes.Count];
-        realm.Write(database =>
-        {
-            for (var index = 0; index < writes.Count; index++)
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                var write = writes[index];
-                List<(BeatmapInfo Beatmap, O2JamImportDifficultyCache Cache)> changes;
-                try { changes = validateDifficultyWrite(database, write, cancellationToken); }
-                catch (Exception exception) when (exception is InvalidDataException or InvalidOperationException)
-                {
-                    results[index] = new O2JamLibraryDifficultyOutcome(write.Source, Failure: exception);
-                    continue;
-                }
-                // Validate every slot of this source before changing any of them. An invalid
-                // identity rejects only this source; mutation/commit failures roll back all.
-                foreach (var (beatmap, cache) in changes)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    beatmap.StarRating = cache.StarRating;
-                    beatmap.Metadata.Tags = O2JamStarRatingMetadata.WithManiaCache(beatmap.Metadata.Tags, cache.MaxCombo);
-                    updated.Add(beatmap.Detach());
-                }
-                results[index] = new O2JamLibraryDifficultyOutcome(write.Source, changes.Count);
-                checkpoint?.Invoke(O2JamLibraryWriteStage.DifficultySourceWritten, index);
-            }
-            cancellationToken.ThrowIfCancellationRequested();
-        });
-        foreach (var beatmap in updated)
-            notifications.Publish(beatmap.ID, beatmap, recipients);
-        return results;
-    }
-
-    private static List<(BeatmapInfo Beatmap, O2JamImportDifficultyCache Cache)> validateDifficultyWrite(
-        Realm database, O2JamLibraryDifficultyCacheWrite write, CancellationToken cancellationToken)
-    {
-        var set = findDifficultySet(database, write.Source);
-        if (write.Difficulties.Select(cache => cache.Difficulty).Distinct().Count() != write.Difficulties.Count)
-            throw new InvalidDataException("The deferred mania cache has duplicate difficulty slots.");
-        var changes = new List<(BeatmapInfo, O2JamImportDifficultyCache)>();
-        foreach (var cache in write.Difficulties)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            if (cache.Version != O2JamManiaStarRating.CacheVersion || !double.IsFinite(cache.StarRating) || cache.StarRating < 0 || cache.MaxCombo < 0)
-                throw new InvalidDataException("The deferred mania difficulty cache is invalid.");
-            var beatmap = findDifficultyBeatmap(set, write.Source, cache.Difficulty);
-            if (readDifficultyCache(beatmap, cache.Difficulty) == null)
-                changes.Add((beatmap, cache));
-        }
-        return changes;
-    }
+        IReadOnlyList<O2JamLibraryDifficultyCacheWrite> writes, CancellationToken cancellationToken) =>
+        difficultyStore.WriteBatch(writes, cancellationToken);
 
     // Detached snapshots are published after committing, so consumers can invalidate native
     // working/difficulty caches without coupling database writes to UI services or Realm threads.
@@ -227,6 +107,9 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
         this.checkpoint = checkpoint;
         this.observeNativeFileChecks = observeNativeFileChecks;
         this.sourceLimits = sourceLimits ?? OjnReadLimits.Default;
+        difficultyStore = new O2JamRealmDifficultyCacheStore(realm, files, this.sourceLimits,
+            beatmap => notifications.Publish(beatmap.ID, beatmap, recipients),
+            checkpoint == null ? null : index => checkpoint(O2JamLibraryWriteStage.DifficultySourceWritten, index));
     }
 
     public O2JamLibraryWriteResult Write(O2JamImportPlan plan) =>
@@ -241,6 +124,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
         var sourceTime = new Stopwatch();
         var reserveTime = new Stopwatch();
         var verifyTime = new Stopwatch();
+        var filePreparationTime = new Stopwatch();
         var modelTime = new Stopwatch();
         var modelBodyTime = new Stopwatch();
         var lookupTime = new Stopwatch();
@@ -279,6 +163,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
         var updatedBeatmaps = new List<BeatmapInfo>();
 
         var sourceGuards = new List<FileStream>();
+        using var batchFiles = new O2JamImportFiles(files, requests);
         try
         {
             sourceTime.Start();
@@ -289,7 +174,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
             }
             sourceTime.Stop();
 
-            var requiredHashes = requests.SelectMany(request => fileHashes(request.Plan)).Distinct(StringComparer.Ordinal).ToArray();
+            var requiredHashes = batchFiles.Hashes;
             reserveTime.Start();
             var reserved = realm.Write(database =>
             {
@@ -312,6 +197,11 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
 
             checkpoint?.Invoke(O2JamLibraryWriteStage.FilesReserved, -1);
             cancellationToken.ThrowIfCancellationRequested();
+            filePreparationTime.Start();
+            batchFiles.Prepare(cancellationToken);
+            filePreparationTime.Stop();
+            checkpoint?.Invoke(O2JamLibraryWriteStage.FilesPrepared, -1);
+            cancellationToken.ThrowIfCancellationRequested();
             var damagedFiles = new HashSet<string>(StringComparer.Ordinal);
 
             void rememberDamage(RealmFile file)
@@ -331,6 +221,8 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
 
             RealmFile addFile(Realm database, Stream stream, string hash)
             {
+                if (batchFiles.IsVerified(hash))
+                    return database.Find<RealmFile>(hash) ?? throw new IOException("A verified OJN file reservation was removed before commit.");
                 if (!canObserve)
                 {
                     verifyTime.Start();
@@ -384,7 +276,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     results[index] = write(database, ruleset, requests[index], updatedBeatmaps, lookup, sourceGuards, damagedFiles,
-                        lookupTime, fileTime, projectionTime, addFile);
+                        lookupTime, fileTime, projectionTime, addFile, batchFiles.For(requests[index].Plan));
                     checkpoint?.Invoke(O2JamLibraryWriteStage.RequestWritten, index);
                 }
                 checkpoint?.Invoke(O2JamLibraryWriteStage.BeforeCommit, -1);
@@ -411,19 +303,9 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
         // callback time separately so native opening/locking/commit costs are not blamed on queries.
         if (++completedBatches == 1 || completedBatches % 16 == 0)
             Logger.Log(string.Create(CultureInfo.InvariantCulture,
-                $"O2Jam write batch {completedBatches}: sources={requests.Count}, lookup_mode=native-link-digit-v2, path_predicates={pathPredicates}, path_wildcard_groups={pathWildcardGroups}, file_check_mode={(observeNativeFileChecks && O2JamFileVerificationPatch.IsInstalled ? "native-observed-v1" : "fallback-v1")}, native_file_checks={nativeFileChecks}, fallback_file_checks={fallbackFileChecks}, total={totalTime.Elapsed.TotalMilliseconds:F1} ms, source={sourceTime.Elapsed.TotalMilliseconds:F1}, reserve={reserveTime.Elapsed.TotalMilliseconds:F1}, verify={verifyTime.Elapsed.TotalMilliseconds:F1}, model={modelTime.Elapsed.TotalMilliseconds:F1}, body={modelBodyTime.Elapsed.TotalMilliseconds:F1}, lookup={lookupTime.Elapsed.TotalMilliseconds:F1}, files={fileTime.Elapsed.TotalMilliseconds:F1}, projection={projectionTime.Elapsed.TotalMilliseconds:F1}, notify={notifyTime.Elapsed.TotalMilliseconds:F1}, set_query={setQueryTime.Elapsed.TotalMilliseconds:F1}, legacy_query={legacyQueryTime.Elapsed.TotalMilliseconds:F1}, path_query={pathQueryTime.Elapsed.TotalMilliseconds:F1}, legacy_path_query={legacyPathQueryTime.Elapsed.TotalMilliseconds:F1}, hash_query={hashQueryTime.Elapsed.TotalMilliseconds:F1}."));
+                $"O2Jam write batch {completedBatches}: sources={requests.Count}, lookup_mode=metadata-backlinks-v1, path_predicates={pathPredicates}, path_wildcard_groups={pathWildcardGroups}, file_check_mode=guarded-stream-v2, file_storage={files.Storage.GetType().FullName}, guarded_files={batchFiles.VerifiedCount}, native_file_checks={nativeFileChecks}, fallback_file_checks={fallbackFileChecks}, total={totalTime.Elapsed.TotalMilliseconds:F1} ms, source={sourceTime.Elapsed.TotalMilliseconds:F1}, reserve={reserveTime.Elapsed.TotalMilliseconds:F1}, file_prepare={filePreparationTime.Elapsed.TotalMilliseconds:F1}, verify={verifyTime.Elapsed.TotalMilliseconds:F1}, model={modelTime.Elapsed.TotalMilliseconds:F1}, body={modelBodyTime.Elapsed.TotalMilliseconds:F1}, lookup={lookupTime.Elapsed.TotalMilliseconds:F1}, files={fileTime.Elapsed.TotalMilliseconds:F1}, projection={projectionTime.Elapsed.TotalMilliseconds:F1}, notify={notifyTime.Elapsed.TotalMilliseconds:F1}, set_query={setQueryTime.Elapsed.TotalMilliseconds:F1}, legacy_query={legacyQueryTime.Elapsed.TotalMilliseconds:F1}, path_query={pathQueryTime.Elapsed.TotalMilliseconds:F1}, legacy_path_query={legacyPathQueryTime.Elapsed.TotalMilliseconds:F1}, hash_query={hashQueryTime.Elapsed.TotalMilliseconds:F1}."));
 
         return results;
-    }
-
-    private static IEnumerable<string> fileHashes(O2JamImportPlan plan)
-    {
-        yield return plan.SourceHash.ToLowerInvariant();
-        if (plan.Background.Length > 0)
-        {
-            using var stream = new MemoryStream(plan.Background, writable: false);
-            yield return stream.ComputeSHA2Hash();
-        }
     }
 
     public IReadOnlyDictionary<string, O2JamImportedSource> GetImportedSources(CancellationToken cancellationToken = default,
@@ -504,7 +386,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
                 continue;
             }
 
-            var sourceHash = findSourceHash(sourceBeatmap.BeatmapSet!, Path.GetFileName(sourcePath));
+            var sourceHash = O2JamLibrarySetIdentity.FindSourceHash(sourceBeatmap.BeatmapSet!, Path.GetFileName(sourcePath));
             var metadata = ownedBeatmaps.Select(candidate =>
                 O2JamImportMetadata.Read(candidate.Metadata.Tags, out var projection) == O2JamImportMetadataStatus.Valid
                     ? projection : null).ToArray();
@@ -526,7 +408,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
                                                                            .Count(tag => tag.StartsWith(encoding_marker_prefix, StringComparison.Ordinal)) == 1
                                                                  && candidate.Metadata.Tags.Split(' ', StringSplitOptions.RemoveEmptyEntries).Contains(EncodingMarker))
                                   && metadata.All(projection => projection != null && projection.EncodingFallback == metadata[0]!.EncodingFallback);
-            var maniaCache = validCharts ? ownedBeatmaps.Select((candidate, index) => readDifficultyCache(candidate, metadata[index]!.Difficulty))
+            var maniaCache = validCharts ? ownedBeatmaps.Select((candidate, index) => O2JamRealmDifficultyCacheStore.ReadCache(candidate, metadata[index]!.Difficulty))
                 .OfType<O2JamImportDifficultyCache>().ToArray() : null;
             var source = new O2JamImportedSource(
                 setBeatmaps.Key, sourceBeatmap.LastLocalUpdate, sourceLength, current, encodingCurrent, sourceHash,
@@ -650,7 +532,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
                     continue;
                 var caches = sets[0].Beatmaps.Select(beatmap =>
                     O2JamImportMetadata.Read(beatmap.Metadata.Tags, out var projection) == O2JamImportMetadataStatus.Valid
-                        ? readDifficultyCache(beatmap, projection!.Difficulty) : null).OfType<O2JamImportDifficultyCache>().ToArray();
+                        ? O2JamRealmDifficultyCacheStore.ReadCache(beatmap, projection!.Difficulty) : null).OfType<O2JamImportDifficultyCache>().ToArray();
                 if (caches.Length == plan.Charts.Count)
                     continue;
                 sources.Add(new O2JamLibraryDifficultySource(sourcePath, new O2JamImportedSource(sets[0].ID,
@@ -663,7 +545,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
     private O2JamLibraryWriteResult write(Realm database, RulesetInfo ruleset, O2JamLibraryWriteRequest request,
                                         List<BeatmapInfo> updatedBeatmaps, O2JamLibraryLookup lookup, List<FileStream> sourceGuards,
                                         HashSet<string> damagedFiles, Stopwatch lookupTime, Stopwatch fileTime, Stopwatch projectionTime,
-                                        Func<Realm, Stream, string, RealmFile> addFile)
+                                        Func<Realm, Stream, string, RealmFile> addFile, IReadOnlyList<string> hashes)
     {
         var plan = request.Plan;
 
@@ -674,10 +556,10 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
             projectionTime.Stop();
             // A disk repair can survive a rolled-back model transaction. Keep its cache
             // invalidation pending until this set commits, including shared-cover batches.
-            if (fileHashes(plan).Any(damagedFiles.Contains))
+            if (hashes.Any(damagedFiles.Contains))
                 pendingFileInvalidations.Add(set.ID);
             fileTime.Start();
-            var changed = synchroniseFiles(database, set, plan, damagedFiles, addFile);
+            var changed = synchroniseFiles(database, set, plan, damagedFiles, addFile, hashes);
             fileTime.Stop();
             changed |= pendingFileInvalidations.Contains(set.ID);
             projectionTime.Start();
@@ -749,7 +631,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
             Hash = plan.SetHash,
         };
         fileTime.Start();
-        synchroniseFiles(database, beatmapSet, plan, damagedFiles, addFile);
+        synchroniseFiles(database, beatmapSet, plan, damagedFiles, addFile, hashes);
         fileTime.Stop();
 
         projectionTime.Start();
@@ -761,6 +643,9 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
         projectionTime.Stop();
         if (replacedSet != null)
             replacedSet.DeletePending = true;
+
+        foreach (var beatmap in beatmapSet.Beatmaps)
+            O2JamLocalScoreLinks.Restore(database, beatmap);
 
         return O2JamLibraryWriteResult.Imported;
     }
@@ -993,11 +878,11 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
     }
 
     private static bool synchroniseFiles(Realm database, BeatmapSetInfo set, O2JamImportPlan plan, HashSet<string> damagedFiles,
-                                         Func<Realm, Stream, string, RealmFile> addFile)
+                                         Func<Realm, Stream, string, RealmFile> addFile, IReadOnlyList<string> hashes)
     {
         var changed = false;
         using var sourceStream = new MemoryStream(plan.SourceData, writable: false);
-        var source = addFile(database, sourceStream, plan.SourceHash.ToLowerInvariant());
+        var source = addFile(database, sourceStream, hashes[0]);
         var usage = set.Files.FirstOrDefault(file => file.File.Hash == source.Hash);
         if (usage == null)
         {
@@ -1012,7 +897,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
         if (plan.Background.Length > 0)
         {
             using var stream = new MemoryStream(plan.Background, writable: false);
-            background = addFile(database, stream, stream.ComputeSHA2Hash());
+            background = addFile(database, stream, hashes[1]);
         }
         foreach (var old in set.Files.Where(file => file.Filename is "o2jam-background.png" or "o2jam-background.jpg" or "o2jam-background.bmp").ToArray())
         {
@@ -1026,7 +911,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
             set.Files.Add(new RealmNamedFileUsage(background, backgroundName));
             changed = true;
         }
-        return changed || fileHashes(plan).Any(damagedFiles.Contains);
+        return changed || hashes.Any(damagedFiles.Contains);
     }
 
     private static string backgroundFileName(O2JamImportPlan plan) =>
@@ -1041,10 +926,7 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
     }
 
     internal static bool isOwnedByO2Lazer(BeatmapSetInfo set) =>
-        set.Beatmaps.Count > 0 && set.Beatmaps.All(beatmap => string.Equals(
-            beatmap.Ruleset.ShortName,
-            O2LazerIdentity.ShortName,
-            StringComparison.Ordinal));
+        O2JamLibrarySetIdentity.IsOwned(set);
 
     internal static bool containsSourceContent(BeatmapSetInfo set, O2JamImportPlan plan)
         => containsSourceContent(set, plan.SourceHash);
@@ -1100,9 +982,6 @@ public sealed class O2JamLibraryWriter : IO2JamLibraryWriter, IO2JamLibraryDiffi
                && long.TryParse(tokens[0].AsSpan(source_length_prefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var length)
             ? length : null;
     }
-
-    private static string? findSourceHash(BeatmapSetInfo set, string sourceFileName) =>
-        set.Files.FirstOrDefault(file => string.Equals(file.Filename, sourceFileName, StringComparison.OrdinalIgnoreCase))?.File.Hash;
 
     private static string detectImageExtension(IReadOnlyList<byte> image)
     {

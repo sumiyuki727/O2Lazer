@@ -23,13 +23,26 @@ public partial class O2JamLegacyLibraryMigrationTest
     [Category("Benchmark")]
     [NonParallelizable]
     [NUnit.Framework.Explicit("Requires user approval. Reads only a temporary copy of a stopped-client backup and at most 32 OJN inputs.")]
-    public void CompareLookupOnReadOnlyClientBackup() => runProjectionTest((temporary, storage) =>
+    public void CompareLookupOnReadOnlyClientBackup() => compareReadOnlyQueries(false);
+
+    [Test]
+    [Category("LocalDiagnostics")]
+    [Category("Benchmark")]
+    [NonParallelizable]
+    [NUnit.Framework.Explicit("Requires user approval. Compares at most 32 sources on a temporary read-only backup within 120 seconds.")]
+    public void CompareMetadataBacklinksOnReadOnlyClientBackup() => compareReadOnlyQueries(true);
+
+    private void compareReadOnlyQueries(bool metadataBacklinks) => runProjectionTest((temporary, storage) =>
     {
         var backup = Environment.GetEnvironmentVariable("O2JAM_QUERY_BENCHMARK_REALM");
         var corpus = Environment.GetEnvironmentVariable("O2JAM_QUERY_BENCHMARK_CORPUS");
         if (string.IsNullOrWhiteSpace(backup) || string.IsNullOrWhiteSpace(corpus))
             Assert.Ignore("Set O2JAM_QUERY_BENCHMARK_REALM and O2JAM_QUERY_BENCHMARK_CORPUS after obtaining approval.");
-        var root = Path.GetFullPath(Path.Combine(TestContext.CurrentContext.TestDirectory, "..", "..", "..", "..", ".artifacts", "client-backups"));
+        var repository = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (repository != null && !File.Exists(Path.Combine(repository.FullName, "AGENTS.md")))
+            repository = repository.Parent;
+        Assert.That(repository, Is.Not.Null);
+        var root = Path.Combine(repository!.FullName, ".artifacts", "client-backups");
         var fullBackup = Path.GetFullPath(backup!);
         Assert.That(fullBackup.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase), Is.True,
             "Only a stopped-client backup under this repository is accepted, never the installed database.");
@@ -102,7 +115,16 @@ public partial class O2JamLegacyLibraryMigrationTest
                         var shape = (offset + Math.Max(0, iteration)) % 2;
                         var timer = Stopwatch.StartNew();
                         if (shape == 0)
-                            baseline = baselineLookup(database, requests);
+                        {
+                            if (metadataBacklinks)
+                            {
+                                var lookup = new O2JamNativeLinkLookupBaseline(database, requests);
+                                baseline = requests.Select(request => (lookup.FindPath(request.Plan.SourcePath)?.ID,
+                                    lookup.FindContent(request.Plan.SourceHash)?.ID, lookup.ContainsSetHash(request.Plan.SetHash))).ToArray();
+                            }
+                            else
+                                baseline = baselineLookup(database, requests);
+                        }
                         else
                         {
                             var lookup = new O2JamLibraryLookup(database, requests);
@@ -119,7 +141,7 @@ public partial class O2JamLegacyLibraryMigrationTest
                 }
                 for (var shape = 0; shape < 2; shape++)
                     TestContext.Out.WriteLine(string.Create(CultureInfo.InvariantCulture,
-                        $"readonly lookup case={(isKnown ? "existing" : "unregistered-paths")}, shape={(shape == 0 ? "combined-baseline" : "native-link")}, sources=16, samples={string.Join(",", samples[shape].Select(value => value.ToString("F1", CultureInfo.InvariantCulture)))}, median={samples[shape].Order().ElementAt(1):F1} ms"));
+                        $"readonly lookup case={(isKnown ? "existing" : "unregistered-paths")}, shape={(shape == 0 ? metadataBacklinks ? "native-link-baseline" : "combined-baseline" : metadataBacklinks ? "metadata-backlinks" : "native-link")}, sources=16, samples={string.Join(",", samples[shape].Select(value => value.ToString("F1", CultureInfo.InvariantCulture)))}, median={samples[shape].Order().ElementAt(1):F1} ms"));
             }
         }
         Assert.That(readonlyFileHash(copy), Is.EqualTo(copyHash));

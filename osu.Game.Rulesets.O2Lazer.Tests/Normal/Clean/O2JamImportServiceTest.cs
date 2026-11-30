@@ -313,6 +313,8 @@ public partial class O2JamImportServiceTest
     {
         public HashSet<string> Content { get; } = [];
         public List<O2JamLibraryWriteRequest> Requests { get; } = [];
+        public List<int> BatchSizes { get; } = [];
+        public Action<IReadOnlyList<O2JamLibraryWriteRequest>>? Writing;
         public bool FailFirstBatch;
         public int MissingChecks;
         public int PendingNotifications => 0;
@@ -320,6 +322,8 @@ public partial class O2JamImportServiceTest
         public O2JamLibraryWriteResult Write(O2JamImportPlan plan) => WriteBatch([new O2JamLibraryWriteRequest(plan)])[0];
         public IReadOnlyList<O2JamLibraryWriteResult> WriteBatch(IReadOnlyList<O2JamLibraryWriteRequest> requests, CancellationToken cancellationToken = default)
         {
+            BatchSizes.Add(requests.Count);
+            Writing?.Invoke(requests);
             if (FailFirstBatch)
             {
                 FailFirstBatch = false;

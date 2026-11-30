@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using osu.Framework.Logging;
@@ -31,25 +32,39 @@ public sealed class O2JamImportService
     private const int scan_batch_size = 128;
     private const int scan_parallelism = 4;
     private const int preparation_parallelism = 2;
-    private readonly Func<string, O2JamImportedSource?, O2JamImportPlan> prepareSource;
+    private const long preparation_batch_bytes = 64 * 1024 * 1024;
+    private readonly long preparationBatchBytes;
+    private readonly Func<string, O2JamImportedSource?, long, O2JamImportPlan> prepareSource;
     private readonly IO2JamLibraryWriter writer;
     private readonly Action<string> invalidateCaches;
-    private readonly Func<string, string> readSourceHash;
+    private readonly Func<string, (string Hash, long Length)> readSourceFingerprint;
     private readonly O2JamLibraryNotificationQueue<string, string> notifications = new();
+    private readonly O2JamLibraryWorkGate? work;
 
     public O2JamImportService(O2JamImportPlanner planner, IO2JamLibraryWriter writer)
         : this(planner, writer, invalidateSourceCaches)
     {
     }
 
+    internal O2JamImportService(O2JamImportPlanner planner, IO2JamLibraryWriter writer, O2JamLibraryWorkGate work)
+        : this(planner, writer, invalidateSourceCaches, work: work)
+    {
+    }
+
     internal O2JamImportService(O2JamImportPlanner planner, IO2JamLibraryWriter writer, Action<string> invalidateCaches,
                                Func<string, string>? readSourceHash = null,
-                               Func<string, O2JamImportedSource?, O2JamImportPlan>? prepareSource = null)
+                               Func<string, O2JamImportedSource?, O2JamImportPlan>? prepareSource = null,
+                               long preparationBatchBytes = preparation_batch_bytes, O2JamLibraryWorkGate? work = null)
     {
-        this.prepareSource = prepareSource ?? planner.Create;
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(preparationBatchBytes);
+        this.preparationBatchBytes = preparationBatchBytes;
+        this.work = work;
+        this.prepareSource = prepareSource == null ? planner.Create : (path, source, _) => prepareSource(path, source);
         this.writer = writer;
         this.invalidateCaches = invalidateCaches;
-        this.readSourceHash = readSourceHash ?? O2JamSourceSnapshot.ReadHash;
+        readSourceFingerprint = readSourceHash == null
+            ? path => O2JamSourceSnapshot.ReadFingerprint(path)
+            : path => (readSourceHash(path), new FileInfo(path).Length);
     }
 
     public O2JamImportSummary Import(IEnumerable<string> paths, Action<Exception, string>? failure = null)
@@ -74,6 +89,7 @@ public sealed class O2JamImportService
         O2JamLibraryRefreshMode mode = O2JamLibraryRefreshMode.Update,
         Action<IReadOnlyList<O2JamLibraryWriteRequest>>? committed = null)
     {
+        work?.Wait(cancellationToken);
         OjnDirectoryEncoding.Shared.Clear();
         writer.RetryNotifications();
         notifications.Retry([invalidateCaches]);
@@ -136,9 +152,14 @@ public sealed class O2JamImportService
                     CancellationToken = cancellationToken,
                 }, index =>
                 {
+                    work?.Wait(cancellationToken);
                     var path = orderedPaths[offset + index];
-                    try { batch[index] = new ScannedSource(path, readSourceHash(path), null); }
-                    catch (Exception exception) { batch[index] = new ScannedSource(path, null, exception); }
+                    try
+                    {
+                        var fingerprint = readSourceFingerprint(path);
+                        batch[index] = new ScannedSource(path, fingerprint.Hash, fingerprint.Length, null);
+                    }
+                    catch (Exception exception) { batch[index] = new ScannedSource(path, null, 0, exception); }
                 });
                 foreach (var item in batch)
                 {
@@ -169,9 +190,11 @@ public sealed class O2JamImportService
                 publishProgress();
             foreach (var group in sourceGroups)
             {
+                work?.Wait(cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 var copies = group.ToArray();
                 var path = copies[0].Path;
+                var sourceLength = copies[0].Length;
                 O2JamImportedSource? source = null;
                 try
                 {
@@ -189,9 +212,14 @@ public sealed class O2JamImportService
                             // Preparation and commit still revalidate bytes before publishing changes.
                             if (scannedPaths.TryGetValue(registered.Key, out var registeredScan) && registeredScan.Exception != null)
                                 throw registeredScan.Exception;
-                            var registeredHash = registeredScan != null ? registeredScan.Hash : readSourceHash(registered.Key);
-                            if (string.Equals(registeredHash, group.Key, StringComparison.OrdinalIgnoreCase))
+                            var fingerprint = registeredScan != null
+                                ? (Hash: registeredScan.Hash, registeredScan.Length)
+                                : readSourceFingerprint(registered.Key);
+                            if (string.Equals(fingerprint.Hash, group.Key, StringComparison.OrdinalIgnoreCase))
+                            {
                                 path = registered.Key;
+                                sourceLength = fingerprint.Length;
+                            }
                         }
                         if (!string.Equals(path, registered.Key, StringComparison.OrdinalIgnoreCase)
                             && importedSources.TryGetValue(path, out var destination) && destination.SetId != source.SetId)
@@ -206,7 +234,7 @@ public sealed class O2JamImportService
                             continue;
                         }
                     }
-                    pending.Add(new ImportGroup(path, group.Key, source, copies.Length));
+                    pending.Add(new ImportGroup(path, group.Key, sourceLength, source, copies.Length));
                 }
                 catch (Exception exception) when (exception is not OperationCanceledException)
                 {
@@ -229,41 +257,59 @@ public sealed class O2JamImportService
             // Relocate existing content before importing replacement bytes at its previous path.
             // This preserves the old beatmap IDs and scores when both copies are in one refresh.
             pending = pending.OrderBy(group => group.Source == null).ThenBy(group => group.Path, StringComparer.OrdinalIgnoreCase).ToList();
-            Task<(PreparedImport[] Items, double Elapsed)> prepareBatch(int offset) => Task.Run(() =>
+            ImportBatch describeBatch(int offset)
+            {
+                var count = 0;
+                var bytes = 0L;
+                while (offset + count < pending.Count && count < write_batch_size)
+                {
+                    // Images are slices copied out of the source. Reserving twice its size
+                    // covers both retained arrays without a second decode or content scan.
+                    var nextBytes = checked(2 * pending[offset + count].Length);
+                    if (count > 0 && nextBytes > preparationBatchBytes - bytes)
+                        break;
+                    bytes += nextBytes;
+                    count++;
+                }
+                return new ImportBatch(offset, count, bytes);
+            }
+
+            Task<(PreparedImport[] Items, double Elapsed)> prepareBatch(ImportBatch batch) => Task.Run(() =>
             {
                 var watch = Stopwatch.StartNew();
-                var items = new PreparedImport[Math.Min(write_batch_size, pending.Count - offset)];
+                var items = new PreparedImport[batch.Count];
                 Parallel.For(0, items.Length, new ParallelOptions
                 {
                     MaxDegreeOfParallelism = preparation_parallelism,
                     CancellationToken = preparationCancellation.Token,
                 }, index =>
                 {
-                    var group = pending[offset + index];
+                    work?.Wait(preparationCancellation.Token);
+                    var group = pending[batch.Offset + index];
                     try
                     {
-                        var plan = prepareSource(group.Path, group.Source);
-                        if (!string.Equals(plan.SourceHash, group.Hash, StringComparison.OrdinalIgnoreCase))
+                        var plan = prepareSource(group.Path, group.Source, group.Length);
+                        if (plan.SourceData.LongLength != group.Length
+                            || !string.Equals(plan.SourceHash, group.Hash, StringComparison.OrdinalIgnoreCase))
                             throw new IOException("The OJN changed after its content scan.");
+                        if (plan.Background.LongLength > group.Length)
+                            throw new InvalidDataException("The OJN background exceeds its source snapshot.");
                         items[index] = new PreparedImport(group, plan, null);
                     }
                     catch (Exception exception) { items[index] = new PreparedImport(group, null, exception); }
                 });
                 return (items, watch.Elapsed.TotalMilliseconds);
             });
-            if (pending.Count > 0)
-                preparation = prepareBatch(0);
-            for (var offset = 0; offset < pending.Count; offset += write_batch_size)
+            var batchIndex = 0;
+            // A separate frame prevents JIT-kept request/foreach temporaries from retaining
+            // a committed batch when the next isolated large source starts allocating.
+            [MethodImpl(MethodImplOptions.NoInlining)]
+            void commitBatch(ImportBatch description, (PreparedImport[] Items, double Elapsed) batch, double waitMilliseconds, bool overlap)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                var count = Math.Min(write_batch_size, pending.Count - offset);
-                var wait = Stopwatch.StartNew();
-                var batch = preparation!.GetAwaiter().GetResult();
-                wait.Stop();
+                work?.Wait(cancellationToken);
+                var offset = description.Offset;
+                var count = description.Count;
                 var prepared = batch.Items;
-                // Keep just one batch ahead. Commit still verifies the source guards, so
-                // preparing early cannot publish bytes edited while the previous batch writes.
-                preparation = offset + count < pending.Count ? prepareBatch(offset + count) : null;
                 var requests = prepared.Where(item => item.Plan != null)
                                        .Select(item => new O2JamLibraryWriteRequest(item.Plan!, item.Group.Source?.SetId)).ToArray();
                 cancellationToken.ThrowIfCancellationRequested();
@@ -274,8 +320,8 @@ public sealed class O2JamImportService
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
                 catch (Exception exception) { writeFailure = exception; }
                 writeTime.Stop();
-                if (offset == 0 || offset / write_batch_size % 16 == 0 || offset + count == pending.Count)
-                    Logger.Log(FormattableString.Invariant($"O2Jam import batch: sources={offset + count}/{pending.Count}, prepare_overlap=one-batch-v1, prepare={batch.Elapsed:F1} ms, prepare_wait={wait.Elapsed.TotalMilliseconds:F1} ms, write={writeTime.Elapsed.TotalMilliseconds:F1} ms."));
+                if (batchIndex++ % 16 == 0 || offset + count == pending.Count)
+                    Logger.Log(FormattableString.Invariant($"O2Jam import batch: sources={offset + count}/{pending.Count}, prepare_overlap=byte-bounded-v2, overlap={overlap}, reserved_bytes={description.Bytes}, prepare={batch.Elapsed:F1} ms, prepare_wait={waitMilliseconds:F1} ms, write={writeTime.Elapsed.TotalMilliseconds:F1} ms."));
                 var writeIndex = 0;
                 foreach (var item in prepared)
                 {
@@ -319,7 +365,30 @@ public sealed class O2JamImportService
                     catch (Exception exception) { Logger.Error(exception, "O2Jam could not schedule committed sources for difficulty calculation."); }
                 }
             }
+
+            for (var offset = 0; offset < pending.Count;)
+            {
+                work?.Wait(cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                var description = describeBatch(offset);
+                var count = description.Count;
+                preparation ??= prepareBatch(description);
+                var wait = Stopwatch.StartNew();
+                var batch = preparation.GetAwaiter().GetResult();
+                wait.Stop();
+                preparation = null;
+                var next = describeBatch(offset + count);
+                // Two ordinary batches plus the writer's defensive copy fit in three
+                // batch budgets. A larger legal source runs alone, with its copy budgeted too.
+                var overlap = next.Count > 0 && description.Bytes <= preparationBatchBytes && next.Bytes <= preparationBatchBytes;
+                if (overlap)
+                    preparation = prepareBatch(next);
+                try { commitBatch(description, batch, wait.Elapsed.TotalMilliseconds, overlap); }
+                finally { Array.Clear(batch.Items); }
+                offset += count;
+            }
             cancellationToken.ThrowIfCancellationRequested();
+            work?.Wait(cancellationToken);
             var retainedSetIds = pending.Where(group => group.Source != null).Select(group => group.Source!.SetId).ToHashSet();
             if (failed == 0 && !unavailable)
                 writer.MarkDeleted(importedSources.Where(source => !retainedSetIds.Contains(source.Value.SetId)
@@ -375,7 +444,8 @@ public sealed class O2JamImportService
         OjmArchiveCache.Shared.InvalidateSource(sourcePath);
     }
 
-    private sealed record ScannedSource(string Path, string? Hash, Exception? Exception);
-    private sealed record ImportGroup(string Path, string Hash, O2JamImportedSource? Source, int Count);
+    private sealed record ScannedSource(string Path, string? Hash, long Length, Exception? Exception);
+    private sealed record ImportGroup(string Path, string Hash, long Length, O2JamImportedSource? Source, int Count);
+    private readonly record struct ImportBatch(int Offset, int Count, long Bytes);
     private sealed record PreparedImport(ImportGroup Group, O2JamImportPlan? Plan, Exception? Exception);
 }

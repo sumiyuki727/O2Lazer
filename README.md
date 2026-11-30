@@ -4,6 +4,14 @@ An osu!lazer ruleset for playing native O2Jam libraries directly from `.ojn` and
 
 [简体中文](./README.zh-CN.md)
 
+## Final release and account risk
+
+**Maintenance ends with O2Lazer 1.0.0 for osu!lazer 2026.1117.0. Do not load this DLL in a client you use with an osu! account.** This is the final release for archival and local development. Future lazer updates may break chart loading, score or replay handling, or song select. We will no longer provide compatibility or security updates.
+
+On 10 July 2026, in an osu! forum discussion about plugins and download mirrors, peppy said that rulesets must implement a game mode and that using reflection in a ruleset is prohibited and may lead to account restrictions. [Read peppy's reply](https://osu.ppy.sh/community/forums/posts/10246901).
+
+O2Lazer implements a game mode, but it also uses reflection and Harmony to connect external charts, local replays and song select to private parts of lazer. Those features depend on the very mechanism covered by the warning. For that reason we are ending maintenance. If you need to inspect the release, use a separate offline development installation and back up your lazer data and original O2Jam library first. [Where O2Lazer patches the host](docs/compatibility-patches.md).
+
 Current scope: the selected original-client alignment work ended on 2026-10-06; remaining differences are deferred. This does not claim that every original-client feature or runtime case has been reproduced. See the [documentation index](docs/README.md) and [closure review](docs/recent-changes-review.md).
 
 See the [current architecture](docs/clean-rewrite-architecture.md), [architecture audit and issue list](docs/architecture-audit.md), and [refactor roadmap (Chinese)](docs/refactor-roadmap.md).
@@ -49,18 +57,10 @@ The default key bindings are `S D F Space J K L`.
 
 ## Install
 
-The current `master` development build targets osu!lazer **2026.1005.0**; the ruleset assembly
-version remains **1.0.0** to preserve its identity. The third test release is
-[1.0.0-test3](https://github.com/sumiyuki727/O2Lazer/releases/tag/1.0.0-test3). Its published DLL excludes
-the local test bridge and optional sync-tracing hooks. Download its DLL or build
-against matching Game and Mania binaries, close lazer, replace the DLL in its data directory's
-`rulesets` folder, and restart. Keep DLL backups outside `rulesets`; do not install two O2Lazer
-versions there. Existing import and score associations are intended to be retained, but storage
-migration still needs explicit validation. The current replay reader accepts marked schema v5;
-pre-rewrite unmarked test replays are intentionally unsupported.
-
-Compatibility validation and remaining client checks for this host are documented in the
-[2026.1005.0 compatibility record](docs/lazer-20261005-compatibility.md).
+For an offline development installation matching **2026.1117.0-lazer**, close the client and place
+the single `osu.Game.Rulesets.O2Lazer.dll` in its data directory's `rulesets` folder. Keep older
+DLLs outside that folder. The replay reader accepts marked v5 replays. Unmarked test replays from
+before the rewrite are unsupported. [1.0.0 release, checksum and verification notes](https://github.com/sumiyuki727/O2Lazer/releases/tag/1.0.0).
 
 ## Importing a library
 
@@ -78,12 +78,11 @@ updates; disabling the option removes the collections managed by this feature, n
 Song-select preview always mixes BGM and playable keysounds. Compatible difficulties share playback;
 difficulties with different background arrangements start their own preview. LN tails are silent.
 
-Current master also restores still-active sample tails during compatible preview transfers and
+O2Lazer restores still-active sample tails during compatible preview transfers and
 replay seeks using native seekable tracks. Replay restoration follows successful judgement history;
 misses do not play keysounds. KS follows native master/music volume and inactive-window dimming,
-independently of effect volume. Cold asynchronous preparation may temporarily omit a tail. These
-audio changes are included in test3; see the
-[audio contract](docs/rate-mod-audio-readiness.md).
+independently of effect volume. Cold asynchronous preparation may temporarily omit a tail.
+See the [audio contract](docs/rate-mod-audio-readiness.md).
 
 ## Gameplay and skin options
 

@@ -31,7 +31,7 @@ public class O2JamDifficultyTransitionTest
         var beatmap = new BeatmapInfo(ruleset.RulesetInfo)
         {
             DifficultyName = "EX Lv.75",
-            Metadata = new BeatmapMetadata { Tags = O2JamStarRatingMetadata.CreateO2JamTag(75) },
+            Metadata = new BeatmapMetadata { Tags = LegacyStarRatingTestData.TagFromLevel(75) },
         };
         using var display = new StarRatingDisplay(new StarDifficulty(4.875, 0));
         typeof(StarRatingDisplay).GetProperty("colours", BindingFlags.Instance | BindingFlags.NonPublic)!
@@ -73,7 +73,7 @@ public class O2JamDifficultyTransitionTest
         var beatmap = new BeatmapInfo(ruleset.RulesetInfo)
         {
             DifficultyName = "EX Lv.75",
-            Metadata = new BeatmapMetadata { Tags = O2JamStarRatingMetadata.CreateO2JamTag(75) },
+            Metadata = new BeatmapMetadata { Tags = LegacyStarRatingTestData.TagFromLevel(75) },
         };
         var native = new Bindable<StarDifficulty>(new StarDifficulty(3.25, 0));
         var binding = new O2JamDifficultyColourBinding(native, beatmap, ruleset.RulesetInfo, [new O2JamModManiaScore()]);
@@ -90,7 +90,7 @@ public class O2JamDifficultyTransitionTest
         var ruleset = new O2LazerRuleset();
         var beatmap = new BeatmapInfo(ruleset.RulesetInfo)
         {
-            Metadata = new BeatmapMetadata { Tags = O2JamStarRatingMetadata.CreateO2JamTag(75) },
+            Metadata = new BeatmapMetadata { Tags = LegacyStarRatingTestData.TagFromLevel(75) },
         };
         var native = new Bindable<StarDifficulty>(new StarDifficulty(-1, 0));
         using var binding = new O2JamDifficultyColourBinding(native, beatmap, ruleset.RulesetInfo,
@@ -110,7 +110,7 @@ public class O2JamDifficultyTransitionTest
         var beatmap = new BeatmapInfo(ruleset.RulesetInfo)
         {
             DifficultyName = "EX Lv.75",
-            Metadata = new BeatmapMetadata { Tags = O2JamStarRatingMetadata.CreateO2JamTag(75) },
+            Metadata = new BeatmapMetadata { Tags = LegacyStarRatingTestData.TagFromLevel(75) },
         };
         var native = new Bindable<StarDifficulty>(new StarDifficulty(3.25, 0));
         using var binding = new O2JamDifficultyColourBinding(native, beatmap, ruleset.RulesetInfo,
@@ -128,7 +128,7 @@ public class O2JamDifficultyTransitionTest
         var beatmap = new BeatmapInfo(ruleset.RulesetInfo)
         {
             DifficultyName = "EX Lv.75",
-            Metadata = new BeatmapMetadata { Tags = O2JamStarRatingMetadata.CreateO2JamTag(75) },
+            Metadata = new BeatmapMetadata { Tags = LegacyStarRatingTestData.TagFromLevel(75) },
         };
         var native = new Bindable<StarDifficulty>(new StarDifficulty(7.9, 0));
         using var binding = new O2JamDifficultyColourBinding(native, beatmap, ruleset.RulesetInfo,
@@ -171,7 +171,7 @@ public class O2JamDifficultyTransitionTest
         var ruleset = new O2LazerRuleset();
         var beatmap = new BeatmapInfo(ruleset.RulesetInfo)
         {
-            Metadata = new BeatmapMetadata { Tags = O2JamStarRatingMetadata.CreateO2JamTag(75) },
+            Metadata = new BeatmapMetadata { Tags = LegacyStarRatingTestData.TagFromLevel(75) },
         };
         var binding = new O2JamDifficultyColourBinding(native, beatmap, ruleset.RulesetInfo, []);
         return new WeakReference<O2JamDifficultyColourBinding>(binding);

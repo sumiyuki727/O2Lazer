@@ -14,6 +14,7 @@ namespace osu.Game.Rulesets.O2Lazer.Import;
 // transaction so path/hash changes and newly imported sets are visible to later requests.
 internal sealed class O2JamLibraryLookup
 {
+    private static readonly string beatmap_schema_name = new Realms.Schema.ObjectSchema.Builder(typeof(BeatmapInfo)).Build().Name;
     private readonly Realm database;
     private readonly Dictionary<Guid, BeatmapSetInfo> candidates = [];
     internal int PathPredicateCount { get; private set; }
@@ -31,22 +32,24 @@ internal sealed class O2JamLibraryLookup
         if (ruleset == null || requests.Count == 0)
             return;
 
-        // Compare the native ruleset link instead of traversing its name on every row.
-        // No path predicate traverses parent Files; that combined query regressed on the host.
+        // Query scalar metadata first. Realm's public backlinks resolve only matching
+        // owners, avoiding a metadata link traversal for every beatmap on every batch.
         var owned = database.All<BeatmapInfo>().Filter("Ruleset == $0 AND BeatmapSet != NULL AND BeatmapSet.DeletePending == false", ruleset);
         setQueryTime?.Start();
         pathQueryTime?.Start();
         var pathQueries = createPathQueries(names);
         PathPredicateCount = pathQueries.Count;
         PathWildcardGroupCount = pathQueries.Count(query => query.Wildcard);
-        add(owned.Filter(string.Join(" OR ", pathQueries.Select((query, index) =>
-                $"Metadata.AudioFile {(query.Wildcard ? "LIKE[c]" : "ENDSWITH[c]")} ${index}")),
+        foreach (var metadata in database.All<BeatmapMetadata>().Filter(string.Join(" OR ", pathQueries.Select((query, index) =>
+                $"AudioFile {(query.Wildcard ? "LIKE[c]" : "ENDSWITH[c]")} ${index}")),
                 pathQueries.Select(query => (QueryArgument)query.Pattern).ToArray())
             .AsEnumerable()
             // '?' also admits non-digits. Keep the original suffix test before tracking
             // candidates, so grouping cannot invent a path or content owner.
-            .Where(beatmap => names.Any(name => beatmap.Metadata.AudioFile.EndsWith(name, StringComparison.OrdinalIgnoreCase)))
-            .Select(beatmap => beatmap.BeatmapSet!));
+            .Where(metadata => names.Any(name => metadata.AudioFile.EndsWith(name, StringComparison.OrdinalIgnoreCase))))
+            add(metadata.DynamicApi.GetBacklinksFromType(beatmap_schema_name, nameof(BeatmapInfo.Metadata)).AsEnumerable()
+                .OfType<BeatmapInfo>().Where(beatmap => beatmap.Ruleset.Equals(ruleset) && beatmap.BeatmapSet is { DeletePending: false })
+                .Select(beatmap => beatmap.BeatmapSet!));
         pathQueryTime?.Stop();
 
         // Only records without an explicit OJN filename need the hash-to-file Path fallback.

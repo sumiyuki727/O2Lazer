@@ -24,8 +24,9 @@ internal sealed class O2JamLibraryDifficultyPipeline : IDisposable
     internal HashSet<Guid> FailedSources { get; } = [];
     internal int Completed { get; private set; }
 
-    internal O2JamLibraryDifficultyPipeline(IO2JamLibraryDifficultyStore store, Action<O2JamLibraryProgress>? progress, CancellationToken token)
-        : this(new O2JamLibraryDifficultyProcessor(store, "concurrent"), progress, token)
+    internal O2JamLibraryDifficultyPipeline(IO2JamLibraryDifficultyStore store, Action<O2JamLibraryProgress>? progress, CancellationToken token,
+                                          O2JamLibraryWorkGate? work = null)
+        : this(new O2JamLibraryDifficultyProcessor(store, "concurrent", work: work), progress, token)
     {
     }
 

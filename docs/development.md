@@ -1,14 +1,14 @@
 # 开发与验证
 
-更新：2026-10-14。当前目标是 osu!lazer/Game/Mania 2026.1005.0、Framework 2026.921.1。
+最终版 1.0.0 的目标为 osu!lazer/Game/Mania/Framework 2026.1117.0。请使用[发行说明](release-1.0.0.md)中的官方二进制包复现构建，账号风险见[中文 README](../README.zh-CN.md)。
 源码、正式构建、已安装测试包及实际验收范围见[当前构建验收](current-build-validation.md)和
 [维护收尾](maintenance-closeout-2026-10-14.md)。生产层级与新增功能入口见
 [架构约定](clean-rewrite-architecture.md)；行为以[玩法规范](o2jam-behaviour-spec.md)及专项契约为准。
 
-## 2026.1005.0 宿主适配
+## 2026.1005.0 宿主适配历史
 
 Game/Mania 的程序集版本与官方发行标签不是同一个字段。
-当前验收宿主对应[官方 2026.1005.0-lazer](https://github.com/ppy/osu/releases/tag/2026.1005.0-lazer)，
+当时的验收宿主对应[官方 2026.1005.0-lazer](https://github.com/ppy/osu/releases/tag/2026.1005.0-lazer)，
 提交为 9a10d935；正式参考与本机 Game、Mania、Resources、Framework 字节一致。
 不要用版本名称相近的 Tachyon 包或最新发行替代当前引用。
 
@@ -106,10 +106,10 @@ URL 指向可信 ZIP（官方 Windows 完整 nupkg 也是 ZIP），摘要必须�
 先校验下载字节，再解压；归档恰好一个目录同时含 Game、Mania、Resources。
 缺摘要、摘要不符、缺文件或版本不符直接失败；缺 URL 时摘要明确列出未执行的宿主范围。
 
-本轮固定[官方完整包](https://github.com/ppy/osu/releases/download/2026.1005.0-lazer/osulazer-2026.1005.0-lazer-full.nupkg)，
-官方 SHA-256 为 d23d47d63ccb9c7d157b25cf5ac465d0e4d4cb17bab67c83f1ac112afd3e6cfa。
+1.0.0 固定[官方完整包](https://github.com/ppy/osu/releases/download/2026.1117.0-lazer/osulazer-2026.1117.0-lazer-full.nupkg)，
+官方 SHA-256 为 e0f0cc9ccf13a72f7220dc0b7252997e9a46b5d9c3509d5903d23b8bc98fa824。
 更新宿主时先重新核对发布身份和实际引用，再同步两个变量。
-本轮变量已配置，七组 1941 项完整远程回归已通过；具体提交、运行链接和报告核对见[收尾记录](maintenance-closeout-2026-10-14.md)。
+旧版七组 1941 项远程回归的提交、运行链接和报告见[10 月收尾记录](maintenance-closeout-2026-10-14.md)。
 
 摘要读取实际 TRX 总数/通过/失败/未执行数。
 只上传七组 TRX 与语义报告，保留 14 天；允许指定的隐藏 .artifacts 路径，
@@ -147,6 +147,9 @@ Benchmark、LocalDiagnostics、BMS/私有库和真实停机备份对照都不属
 完整版本、主公告、边界及实际引用见[依赖复查](current-build-validation.md#依赖复查与未关闭风险)。
 PrivateAssets=all 不是安全隔离；NuGetAudit=false 的离线构建不是“没有告警”。
 不隐藏告警、不运行攻击样本，不用输入预算冒充原生解码器/全宿主安全保证。
+
+2026-10-25 对三条主公告的复核没有改变实际宿主版本。ICC / BigTIFF 的修复分支为
+ImageSharp v3 的 3.2.0 或 v4 的 4.1.2，详见上列依赖记录；其余旧公告保留原审计日期。
 
 提交前核对公开资源/旧枚举身份、正式包排除测试桥、分层、明确过滤的测试、
 文档链接和已安装/备份 Hash。源、自动证据、真实客户端反馈及版本范围分别记录。

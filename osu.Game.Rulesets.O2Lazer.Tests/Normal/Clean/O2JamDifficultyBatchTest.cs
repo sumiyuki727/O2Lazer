@@ -11,7 +11,7 @@ using osu.Game.Rulesets.O2Lazer.Import;
 namespace osu.Game.Rulesets.O2Lazer.Tests.Normal.Clean;
 
 [TestFixture]
-public class O2JamDifficultyBatchTest
+public partial class O2JamDifficultyBatchTest
 {
     [Test]
     public void TailSharesCacheReadsAndWritesAndReportsOnlyCompletedBatches()

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NUnit.Framework;
 using O2Jam.Formats.Ojn;
 using osu.Game.Rulesets.O2Lazer.Import;
@@ -9,6 +10,28 @@ namespace osu.Game.Rulesets.O2Lazer.Tests.Normal.Clean;
 
 public partial class O2JamImportServiceTest
 {
+    [Test]
+    public void SparseMeasureSourceImportsAlongsideOtherSources()
+    {
+        var valid = createSource(0);
+        var sparse = createSource(1);
+        File.WriteAllBytes(sparse, OjnTestData.CreateSparseChart(1_999_999));
+        var writer = new FakeWriter();
+        var errors = new List<(Exception Failure, string Path)>();
+        var summary = new O2JamImportService(new O2JamImportPlanner(), writer).Refresh([valid, sparse], new Dictionary<string, O2JamImportedSource>(),
+            failure: (failure, path) => errors.Add((failure, path)));
+        string[] expectedPaths = [valid, sparse];
+        Assert.Multiple(() =>
+        {
+            Assert.That(summary.Imported, Is.EqualTo(2));
+            Assert.That(summary.Failed, Is.Zero);
+            Assert.That(writer.Requests, Has.Count.EqualTo(2));
+            Assert.That(writer.Requests.Select(request => request.Plan.SourcePath), Is.EquivalentTo(expectedPaths));
+            Assert.That(errors, Is.Empty);
+            Assert.That(File.Exists(sparse), Is.True);
+        });
+    }
+
     [TestCase(false)]
     [TestCase(true)]
     public void OversizedSourceFailsIndividuallyWithoutMissingSourceCleanup(bool failDuringScan)

@@ -78,8 +78,9 @@ public sealed class O2JamBeatmapConverter : BeatmapConverter<ManiaHitObject>
         if (source != null)
         {
             beatmap.AutomaticAudioEvents.AddRange(source.AutomaticAudioEvents);
-            beatmap.MeasureLineTimes.AddRange(source.MeasureLineTimes);
-            beatmap.SourceMeasureTickLengths.AddRange(source.SourceMeasureTickLengths);
+            // Both views are immutable; sharing avoids expanding sparse measures on every play.
+            beatmap.MeasureLineTimes = source.MeasureLineTimes;
+            beatmap.SourceMeasureTickLengths = source.SourceMeasureTickLengths;
         }
 
         return beatmap;

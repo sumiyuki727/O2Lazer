@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
+using System.Threading.Tasks;
 using O2Jam.Formats.Ojm;
 
 namespace osu.Game.Rulesets.O2Lazer.Integration.Formats.Ojm;
@@ -20,7 +21,8 @@ internal sealed class OjmArchiveCache
 
     private readonly int maxEntries;
     private readonly long maxDecodedBytes;
-    private readonly Func<string, IReadOnlySet<int>?, OjmArchive> loader;
+    private readonly Func<string, IReadOnlySet<int>?, CancellationToken, OjmArchive> loader;
+    private readonly SemaphoreSlim indexSlots;
     private readonly object cacheLock = new();
     private readonly Dictionary<CacheKey, Entry> entries = [];
     private long accessSequence;
@@ -29,22 +31,35 @@ internal sealed class OjmArchiveCache
         int maxEntries,
         long maxDecodedBytes,
         Func<string, IReadOnlySet<int>?, OjmArchive> loader)
+        : this(maxEntries, maxDecodedBytes, (path, ids, _) => loader(path, ids))
+    {
+    }
+
+    internal OjmArchiveCache(int maxEntries, long maxDecodedBytes,
+                             Func<string, IReadOnlySet<int>?, CancellationToken, OjmArchive> loader,
+                             int indexConcurrency = 2)
     {
         if (maxEntries <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxEntries));
         if (maxDecodedBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxDecodedBytes));
+        if (indexConcurrency <= 0)
+            throw new ArgumentOutOfRangeException(nameof(indexConcurrency));
 
         this.maxEntries = maxEntries;
         this.maxDecodedBytes = maxDecodedBytes;
         this.loader = loader;
+        indexSlots = new SemaphoreSlim(indexConcurrency, indexConcurrency);
     }
 
     internal OjmArchive Get(string sourcePath, string archivePath, IReadOnlySet<int> sampleIds)
-        => get(sourcePath, archivePath, sampleIds);
+        => getAsync(sourcePath, archivePath, sampleIds, CancellationToken.None).GetAwaiter().GetResult();
 
     internal OjmArchive GetAll(string sourcePath, string archivePath)
-        => get(sourcePath, archivePath, null);
+        => GetAllAsync(sourcePath, archivePath).GetAwaiter().GetResult();
+
+    internal Task<OjmArchive> GetAllAsync(string sourcePath, string archivePath, CancellationToken token = default)
+        => getAsync(sourcePath, archivePath, null, token);
 
     internal void InvalidateSource(string sourcePath)
     {
@@ -64,13 +79,14 @@ internal sealed class OjmArchiveCache
         var key = new CacheKey(Path.GetFullPath(sourcePath), "*");
         lock (cacheLock)
             return entries.TryGetValue(key, out var entry)
-                   && entry.Archive.IsValueCreated
-                   && ReferenceEquals(entry.Archive.Value, archive)
+                   && entry.Archive.IsCompletedSuccessfully
+                   && ReferenceEquals(entry.Archive.Result, archive)
                    && !archive.IsSourceInvalidated;
     }
 
-    private OjmArchive get(string sourcePath, string archivePath, IReadOnlySet<int>? sampleIds)
+    private async Task<OjmArchive> getAsync(string sourcePath, string archivePath, IReadOnlySet<int>? sampleIds, CancellationToken token)
     {
+        token.ThrowIfCancellationRequested();
         var canonicalSource = Path.GetFullPath(sourcePath);
         var canonicalArchive = Path.GetFullPath(archivePath);
         var sourceSnapshot = FileSnapshot.From(canonicalSource);
@@ -78,53 +94,101 @@ internal sealed class OjmArchiveCache
         var requestedSamples = sampleIds?.ToHashSet();
         var key = new CacheKey(canonicalSource, createSampleKey(requestedSamples));
         Entry entry;
+        var start = false;
 
         lock (cacheLock)
         {
             if (!entries.TryGetValue(key, out entry!)
                 || !entry.Matches(canonicalArchive, sourceSnapshot, archiveSnapshot, requestedSamples)
-                || (entry.Archive.IsValueCreated && entry.Archive.Value.IsSourceInvalidated))
+                || entry.Archive.IsFaulted || entry.Archive.IsCanceled
+                || (entry.Archive.IsCompletedSuccessfully && entry.Archive.Result.IsSourceInvalidated))
             {
                 entry = new Entry(
                     key,
-                    canonicalSource,
                     canonicalArchive,
                     sourceSnapshot,
                     archiveSnapshot,
-                    requestedSamples,
-                    loader);
+                    requestedSamples);
                 entries[key] = entry;
+                start = true;
             }
 
+            entry.Users++;
             entry.LastAccess = ++accessSequence;
+            trim(entry);
         }
 
-        OjmArchive archive;
+        if (start)
+            _ = loadEntry(entry);
         try
         {
-            archive = entry.Archive.Value;
+            return await entry.Archive.WaitAsync(token).ConfigureAwait(false);
         }
-        catch
+        finally
         {
+            var cancel = false;
             lock (cacheLock)
             {
-                if (entries.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
-                    entries.Remove(key);
+                // A wrapper owns only its wait, not another difficulty's shared index.
+                // Abandoned queued/running work is cancelled only after the final waiter leaves.
+                if (--entry.Users == 0 && !entry.Archive.IsCompleted)
+                {
+                    removeIfCurrent(entry);
+                    cancel = true;
+                }
             }
-
-            throw;
+            if (cancel)
+                entry.Cancel();
         }
+    }
 
-        lock (cacheLock)
+    private async Task loadEntry(Entry entry)
+    {
+        var acquired = false;
+        var token = entry.Cancellation.Token;
+        try
         {
-            if (entries.TryGetValue(key, out var current) && ReferenceEquals(current, entry))
+            // Native ThreadedTaskScheduler bounds threads but retains cancelled queued Tasks
+            // and cannot own per-source cancellation. WaitAsync removes abandoned waiters
+            // without occupying a worker or creating another index for the same cache entry.
+            await indexSlots.WaitAsync(token).ConfigureAwait(false);
+            acquired = true;
+            var archive = await Task.Run(() => loader(entry.ArchivePath, entry.SampleIds, token), token).ConfigureAwait(false);
+            token.ThrowIfCancellationRequested();
+            lock (cacheLock)
             {
-                entry.DecodedByteLength = archive.DecodedByteLength;
-                trim(entry);
+                if (entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
+                {
+                    entry.DecodedByteLength = archive.DecodedByteLength;
+                    trim(entry);
+                }
             }
+            entry.Completion.TrySetResult(archive);
         }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            lock (cacheLock) removeIfCurrent(entry);
+            entry.Completion.TrySetCanceled(token);
+        }
+        catch (Exception exception)
+        {
+            lock (cacheLock) removeIfCurrent(entry);
+            entry.Completion.TrySetException(exception);
+            // Every consumer can cancel before a failing loader returns. Observe this
+            // shared completion even then; the original error still reaches active waiters.
+            _ = entry.Archive.Exception;
+        }
+        finally
+        {
+            if (acquired) indexSlots.Release();
+            entry.Cancellation.Dispose();
+        }
+    }
 
-        return archive;
+    private void removeIfCurrent(Entry entry)
+    {
+        if (entries.TryGetValue(entry.Key, out var current) && ReferenceEquals(current, entry))
+            entries.Remove(entry.Key);
     }
 
     private void trim(Entry retained)
@@ -144,8 +208,8 @@ internal sealed class OjmArchiveCache
     private static string createSampleKey(IReadOnlySet<int>? sampleIds) =>
         sampleIds == null ? "*" : string.Join(',', sampleIds.Order());
 
-    private static OjmArchive loadArchive(string path, IReadOnlySet<int>? sampleIds)
-        => new OjmReader().ReadLazy(path, sampleIds);
+    private static OjmArchive loadArchive(string path, IReadOnlySet<int>? sampleIds, CancellationToken token)
+        => new OjmReader().ReadLazy(path, sampleIds, token);
 
     private readonly record struct FileSnapshot(long Length, DateTime LastWriteTimeUtc)
     {
@@ -161,33 +225,36 @@ internal sealed class OjmArchiveCache
     private sealed class Entry
     {
         public CacheKey Key { get; }
-        public string SourcePath { get; }
         public string ArchivePath { get; }
         public FileSnapshot SourceSnapshot { get; }
         public FileSnapshot ArchiveSnapshot { get; }
         public IReadOnlySet<int>? SampleIds { get; }
-        public Lazy<OjmArchive> Archive { get; }
+        public readonly TaskCompletionSource<OjmArchive> Completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly CancellationTokenSource Cancellation = new();
+        public Task<OjmArchive> Archive => Completion.Task;
+        public int Users { get; set; }
         public long LastAccess { get; set; }
         public long DecodedByteLength { get; set; }
 
         public Entry(
             CacheKey key,
-            string sourcePath,
             string archivePath,
             FileSnapshot sourceSnapshot,
             FileSnapshot archiveSnapshot,
-            IReadOnlySet<int>? sampleIds,
-            Func<string, IReadOnlySet<int>?, OjmArchive> loader)
+            IReadOnlySet<int>? sampleIds)
         {
             Key = key;
-            SourcePath = sourcePath;
             ArchivePath = archivePath;
             SourceSnapshot = sourceSnapshot;
             ArchiveSnapshot = archiveSnapshot;
             SampleIds = sampleIds;
-            Archive = new Lazy<OjmArchive>(
-                () => loader(ArchivePath, SampleIds),
-                LazyThreadSafetyMode.ExecutionAndPublication);
+        }
+
+        public void Cancel()
+        {
+            try { Cancellation.Cancel(); }
+            // Completion can win the race after the last waiter decided to cancel.
+            catch (ObjectDisposedException) { }
         }
 
         public bool Matches(

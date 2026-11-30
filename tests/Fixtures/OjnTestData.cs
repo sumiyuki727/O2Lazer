@@ -1,3 +1,5 @@
+using System;
+using System.Buffers.Binary;
 using System.IO;
 using System.Text;
 using NUnit.Framework;
@@ -6,6 +8,26 @@ namespace osu.Game.Rulesets.O2Lazer.Tests.Normal.Clean;
 
 public static class OjnTestData
 {
+    public static byte[] CreateSparseChart(uint measure, bool emptyBlock = false, byte noteType = 0)
+    {
+        var bytes = new byte[emptyBlock ? 308 : 312];
+        CreateChart().AsSpan(0, 300).CopyTo(bytes);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(64), 1);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(288), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(292), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(296), (uint)bytes.Length);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(300), measure);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(304), 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(306), emptyBlock ? (ushort)0 : (ushort)1);
+        if (!emptyBlock)
+        {
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(308), 1);
+            bytes[310] = 0x88;
+            bytes[311] = noteType;
+        }
+        return bytes;
+    }
+
     public static byte[] CreateChart()
     {
         using var stream = new MemoryStream();
